@@ -138,7 +138,7 @@ npm start
 
 Click **New session** to create or import an agent. Repository selection is optional.
 
-Prebuilt installers will appear in [Releases](https://github.com/FedeAlonso/agent-desk/releases) when published. See the [setup guide](docs/guide.md#getting-started) or [build your own installer](docs/guide.md#installers).
+Preview installers are available in [Releases](https://github.com/FedeAlonso/agent-desk/releases). Start with macOS Apple Silicon; the other platform builds are experimental. See the [setup guide](docs/guide.md#getting-started) or [build your own installer](docs/guide.md#installers).
 
 ## Documentation
 

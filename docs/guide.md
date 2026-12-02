@@ -136,7 +136,7 @@ npm run dist:win    # Windows x64 NSIS installer
 npm run dist:linux  # Linux x64 Debian package
 ```
 
-Use the provided GitHub Actions workflow to build on native macOS, Windows, and Ubuntu runners. It runs manually or when a version tag is pushed and uploads artifacts without publishing a release. Download build artifacts from the workflow run. Installers belong in GitHub Releases rather than the Git history.
+Use the provided GitHub Actions workflow to build on native macOS, Windows, and Ubuntu runners. CI writes to an ignored `dist/` folder and checks each packaged application against the source before uploading installers. It runs manually or when a version tag is pushed and uploads artifacts without publishing a release. Download build artifacts from the workflow run. Installers belong in GitHub Releases rather than the Git history.
 
 The installers include Electron and the application, so users do not need Node.js or npm. **OpenCode 1.x or 2.x must still be installed and configured separately.** The app searches standard user installation folders, Homebrew locations on macOS, Scoop and npm native-binary locations on Windows, and PATH. `OPENCODE_BINARY` can override discovery.
 

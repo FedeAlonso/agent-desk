@@ -30,12 +30,13 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
-      - run: npm run ${{ matrix.script }}
+      - run: npm run ${{ matrix.script }} -- --config.directories.output=dist
+      - run: node .github/scripts/verify-build.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: Agent-Desk-${{ matrix.artifact }}
           if-no-files-found: error
           path: |
-            ../builds/agent-desk/*.dmg
-            ../builds/agent-desk/*.exe
-            ../builds/agent-desk/*.deb
+            dist/*.dmg
+            dist/*.exe
+            dist/*.deb
