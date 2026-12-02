@@ -154,10 +154,6 @@ Fixes, documentation, and UI improvements are welcome. Read [CONTRIBUTING.md](CO
 
 ## FAQ
 
-**Is this design yours?** A collaboration between a human and AI, with a surprising number of discussions about button placement. Orbit declined to comment.
-
-**Did you use AI?** Yes. Agent Desk has been almost fully vibe-coded. A human supplies the ideas and strong opinions; AI does most of the typing. The tests still have to pass.
-
 **Which harnesses work?** OpenCode is the only integrated harness today; other harnesses are not supported yet.
 
 **Does it include model access?** No. Use your own configured provider and credentials; provider charges may apply.
@@ -165,6 +161,10 @@ Fixes, documentation, and UI improvements are welcome. Read [CONTRIBUTING.md](CO
 **Are sessions saved?** Yes, locally. History survives closing the app; running operations are interrupted. See [storage and backups](docs/guide.md#persistence).
 
 **Does it work on Windows and Linux?** Packaging targets exist, but native execution is not yet validated. macOS Apple Silicon is the tested platform.
+
+**Is this design yours?** A collaboration between a human and AI, with a surprising number of discussions about button placement. Orbit declined to comment.
+
+**Did you use AI?** Yes. Agent Desk has been almost fully vibe-coded. A human supplies the ideas and strong opinions; AI does most of the typing. The tests still have to pass.
 
 ## License
 
