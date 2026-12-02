@@ -22,45 +22,122 @@ An open-source desktop workspace for managing AI agents and persistent sessions.
 
 ## Screenshots
 
-Captured from the application UI using an isolated demo workspace. Conversations, paths, providers, and integration states below are sample data; no personal sessions or credentials are shown.
-
-**Light theme — conversation, agent controls, session status, and saved context.**
-
-![Agent Desk light theme showing a review conversation, Thought and Command previews, model controls, and session context](docs/screenshots/workspace-light.png)
+One expandable preview for each feature above. Captured from the application UI using an isolated demo workspace. Conversations, paths, providers, and integration states are sample data; no personal sessions or credentials are shown.
 
 <details>
-<summary>Dark theme with the pastel blue palette</summary>
+<summary>Markdown-defined agents</summary>
 
-Agent options can be collapsed to leave more room for the conversation.
+Edit Markdown instructions, link a context folder, and choose the main instructions file.
 
-![Agent Desk dark theme with a pastel blue palette and collapsed agent options](docs/screenshots/workspace-dark.png)
+![Agent editor showing Markdown instructions, a context folder, the main instructions file selector, and an optional repository](docs/screenshots/markdown-agents.png)
 
 </details>
 
 <details>
-<summary>Create a named session and add Markdown context</summary>
+<summary>Flexible project context</summary>
 
-Choose an existing agent, import instructions or a context folder, and attach extra Markdown files to the new session.
+Start a session with an existing or imported agent and attach extra Markdown context.
 
-![New session dialog with a session name, agent selection, import options, and an extra Markdown context file](docs/screenshots/new-session.png)
-
-</details>
-
-<details>
-<summary>Inspect MCP servers and plugins</summary>
-
-The integrations panel shows each integration's source and available status. These entries are demo fixtures.
-
-![MCP and plugin panel showing sample connected, disabled, active, and configured integrations](docs/screenshots/integrations.png)
+![New session dialog with agent import options and an additional requirements.md context file](docs/screenshots/new-session.png)
 
 </details>
 
 <details>
-<summary>Share a message with another session</summary>
+<summary>Persistent sessions</summary>
 
-Review the text, choose the recipient, and add an optional instruction before sending.
+Return to a named conversation with its agent snapshot, model selection, repositories, and Markdown context. Reading positions and expanded blocks are also remembered.
 
-![Send to session dialog with the destination picker, shared answer, and optional instruction](docs/screenshots/session-sharing.png)
+![Named conversation with its saved agent instructions, model, working directory, repository, and extra context in the right sidebar](docs/screenshots/workspace-light.png)
+
+</details>
+
+<details>
+<summary>Share between sessions</summary>
+
+Send a whole message or selected text to another session, with an editable excerpt and optional instruction.
+
+![Send to session dialog showing the recipient, shared answer, and optional follow-up instruction](docs/screenshots/session-sharing.png)
+
+</details>
+
+<details>
+<summary>Independent forks</summary>
+
+Choose a name for an independent conversation that starts with a copy of the original session’s history.
+
+![Fork session dialog with the original session name followed by fork](docs/screenshots/session-fork.png)
+
+</details>
+
+<details>
+<summary>Model and mode controls</summary>
+
+Select Plan mode, a configured model, and a model variant. Commands, Fork, and Compact are available beside the selectors.
+
+![Agent options with Plan mode, a configured demo model, a thorough variant, and commands and compaction controls](docs/screenshots/model-controls.png)
+
+</details>
+
+<details>
+<summary>Configuration overrides</summary>
+
+Choose a configuration file for one session. The dialog explains the session → agent → global → system priority.
+
+![Session configuration dialog selecting a team configuration file and showing configuration inheritance priority](docs/screenshots/configuration-overrides.png)
+
+</details>
+
+<details>
+<summary>MCP and plugin visibility</summary>
+
+Inspect the effective MCP servers and plugins, their configuration sources, and the status available from the harness. These entries are demo fixtures.
+
+![Integrations dialog with sample connected and disabled MCP servers and active and configured plugins](docs/screenshots/integrations.png)
+
+</details>
+
+<details>
+<summary>Approval controls</summary>
+
+Review a requested action, allow it once, approve matching actions, or reject it. Session-level auto-approval is available in Agent options.
+
+![Conversation with an approval request and Allow once, Allow matching actions, and Reject buttons](docs/screenshots/approval-controls.png)
+
+</details>
+
+<details>
+<summary>Follow-ups while working</summary>
+
+Keep sending messages while the agent runs. Queued messages remain visible, and Stop or Esc twice interrupts the turn and uses the queue with OpenCode 2.
+
+![Working session with a running command, two queued messages, a draft follow-up, and Stop and Queue buttons](docs/screenshots/queued-messages.png)
+
+</details>
+
+<details>
+<summary>Readable conversations</summary>
+
+Read Markdown tables, code blocks, links, Thoughts, and Commands with timestamps, previews, and elapsed durations.
+
+![Conversation showing a formatted Markdown table, an HTML code block, links, and timed Thought and Command previews](docs/screenshots/conversation-markdown.png)
+
+</details>
+
+<details>
+<summary>Session organization</summary>
+
+Sort the sidebar by creation date or reorder it manually. Each session’s menu offers Fork and Delete; search and archive controls remain close by.
+
+![Manually ordered session list with creation date controls, search, archive filtering, and the Fork and Delete context menu](docs/screenshots/session-organization.png)
+
+</details>
+
+<details>
+<summary>A workspace that fits</summary>
+
+Switch between light and dark themes and three palettes. Collapse session context and Agent options, copy selections automatically, or use the footer’s keep-awake toggle.
+
+![Dark workspace with a pastel blue palette, the three-color palette picker, collapsed session context and agent options, and the keep-awake footer control](docs/screenshots/workspace-appearance.png)
 
 </details>
 
