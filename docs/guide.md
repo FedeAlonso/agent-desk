@@ -1,6 +1,6 @@
 # User guide
 
-[README](../README.md) · [Feature tour and screenshots](features.md)
+[README](../README.md) · [Feature tour and screenshots](../README.md#features)
 
 ## Getting started
 
