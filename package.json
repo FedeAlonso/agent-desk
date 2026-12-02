@@ -1,0 +1,113 @@
+{
+  "name": "agent-desk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An open-source desktop workspace for managing AI agents and persistent sessions.",
+  "license": "MIT",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check main.mjs && node --check core.mjs && node --check harness.mjs && node --check v2.mjs && node --check activity.mjs && node --check renderer.js && node --check theme.js && node --check preload.cjs",
+    "dist": "electron-builder --publish never",
+    "dist:mac": "electron-builder --mac --arm64 --x64 --publish never",
+    "dist:win": "electron-builder --win --x64 --publish never",
+    "dist:linux": "electron-builder --linux --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.2.3",
+    "electron-builder": "26.18.0"
+  },
+  "productName": "Agent Desk",
+  "author": "Agent Desk contributors",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "build": {
+    "appId": "dev.opencodedesk.app",
+    "productName": "Agent Desk",
+    "directories": {
+      "output": "../builds/agent-desk",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.mjs",
+      "core.mjs",
+      "preload.cjs",
+      "renderer.js",
+      "index.html",
+      "style.css",
+      "tokens.css",
+      "LICENSE",
+      "harness.mjs",
+      "v2.mjs",
+      "activity.mjs",
+      "theme.js",
+      "assets/icon.png"
+    ],
+    "asar": true,
+    "artifactName": "Agent-Desk-${version}-${os}-${arch}.${ext}",
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "icon": "build/icon.icns"
+    },
+    "dmg": {
+      "sign": false,
+      "contents": [
+        {
+          "x": 150,
+          "y": 180,
+          "type": "file"
+        },
+        {
+          "x": 430,
+          "y": 180,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.ico",
+      "signExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "linux": {
+      "target": [
+        "deb"
+      ],
+      "category": "Development",
+      "icon": "assets/icon.png",
+      "maintainer": "Agent Desk contributors",
+      "synopsis": "A desktop workspace for AI agents and persistent sessions",
+      "syncDesktopName": true
+    }
+  },
+  "homepage": "https://github.com/FedeAlonso/agent-desk",
+  "desktopName": "agent-desk",
+  "dependencies": {
+    "dompurify": "3.5.0",
+    "marked": "18.3.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FedeAlonso/agent-desk.git"
+  },
+  "bugs": {
+    "url": "https://github.com/FedeAlonso/agent-desk/issues"
+  }
+}

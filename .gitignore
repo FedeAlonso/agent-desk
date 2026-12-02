@@ -1,0 +1,14 @@
+node_modules/
+dist/
+builds/
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+*.dmg
+*.exe
+*.deb
+*.AppImage
+*.blockmap
+*.app/

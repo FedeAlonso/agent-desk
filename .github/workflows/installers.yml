@@ -1,0 +1,41 @@
+name: Build installers
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            script: dist:mac
+            artifact: macOS
+          - os: windows-latest
+            script: dist:win
+            artifact: Windows
+          - os: ubuntu-latest
+            script: dist:linux
+            artifact: Linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run ${{ matrix.script }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Agent-Desk-${{ matrix.artifact }}
+          if-no-files-found: error
+          path: |
+            ../builds/agent-desk/*.dmg
+            ../builds/agent-desk/*.exe
+            ../builds/agent-desk/*.deb

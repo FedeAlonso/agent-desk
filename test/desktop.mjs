@@ -1,0 +1,1134 @@
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { mkdtemp, mkdir, writeFile, realpath, readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createServer } from 'node:http';
+import { Runtime, Store } from '../core.mjs';
+
+const require = createRequire(import.meta.url);
+const binary = process.env.OPENCODE_DESK_TEST_BINARY || require('electron');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const expectedVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
+const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'agent-desk-ui-')));
+const repository = path.join(directory, 'example-repo');
+await mkdir(repository);
+const environment = { ...process.env };
+for (const [key, folder] of Object.entries({ XDG_DATA_HOME: 'data', XDG_CONFIG_HOME: 'config', XDG_CACHE_HOME: 'cache', XDG_STATE_HOME: 'state' })) {
+  environment[key] = path.join(directory, folder);
+  process.env[key] = environment[key];
+}
+let child;
+let socket;
+let sequence = 0;
+const pending = new Map();
+const errors = [];
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let marker = path.join(repository, 'marker.txt');
+const contextFolder = path.join(directory, 'agent-context');
+await mkdir(contextFolder);
+await writeFile(path.join(contextFolder, 'AGENTS.md'), '# Context agent\nRead the supporting files in this folder when asked.');
+await writeFile(path.join(contextFolder, 'notes.txt'), 'CONTEXT_NOTE_AVAILABLE');
+await writeFile(path.join(contextFolder, 'CLAUDE.md'), '# Chosen instructions');
+const inferenceRequests = [];
+const provider = createServer(async (request, response) => {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  const body = JSON.parse(Buffer.concat(chunks).toString());
+  if (!Array.isArray(body.messages)) {
+    console.log('Unexpected test provider request:', request.url, Object.keys(body));
+    response.writeHead(400, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ error: { message: 'Expected chat messages in the local fixture' } }));
+    return;
+  }
+  inferenceRequests.push(body);
+  const lastUser = [...body.messages].reverse().find(message => message.role === 'user');
+  if (JSON.stringify(lastUser?.content).includes('SIMULATED_MODEL_ERROR')) {
+    response.writeHead(400, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ error: { message: 'Simulated provider failure' } }));
+    return;
+  }
+  if (JSON.stringify(lastUser?.content).includes('STOP_CHECK')) {
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, 15000);
+      response.once('close', () => { clearTimeout(timer); resolve(); });
+    });
+    if (response.destroyed) return;
+  }
+  if (JSON.stringify(lastUser?.content).includes('AUTO_QUEUE_SLOW')) await sleep(3500);
+  const planningCheck = JSON.stringify(lastUser?.content).includes('PLAN_CHECK');
+  const commandCheck = JSON.stringify(lastUser?.content).includes('HARNESS_COMMAND');
+  const hasWrite = body.tools?.some(tool => tool.function?.name === 'write');
+  const lastUserIndex = body.messages.findLastIndex(message => message.role === 'user');
+  const hasResult = body.messages.slice(lastUserIndex + 1).some(message => message.role === 'tool');
+  const contextRead = JSON.stringify(lastUser?.content).includes('Read the context note');
+  const droppedRead = JSON.stringify(lastUser?.content).includes('Read the dropped note');
+  const requestedFileAction = contextRead || droppedRead || JSON.stringify(lastUser?.content).includes('Create marker.txt');
+  const writeTool = body.tools?.find(tool => tool.function?.name === 'write');
+  const readTool = body.tools?.find(tool => tool.function?.name === 'read');
+  const writePath = writeTool?.function.parameters?.properties?.path ? 'path' : 'filePath';
+  const readPath = readTool?.function.parameters?.properties?.path ? 'path' : 'filePath';
+  const toggleCheck = JSON.stringify(lastUser?.content).includes('MANUAL_AUTO_TOGGLE');
+  const shell = body.tools?.find(tool => ['shell', 'bash'].includes(tool.function?.name));
+  if (JSON.stringify(lastUser?.content).includes('BACKGROUND_DELAY') && !hasResult) await sleep(3000);
+  const toolCall = hasWrite && !hasResult && !planningCheck && !commandCheck && (requestedFileAction || toggleCheck);
+  const delta = toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_persistence', type: 'function',
+    function: { name: toggleCheck ? shell.function.name : (contextRead || droppedRead) ? 'read' : 'write', arguments: JSON.stringify(toggleCheck
+      ? { command: 'printf auto-toggle', ...(shell.function.parameters?.properties?.description ? { description: 'Test automatic approval' } : {}) }
+      : (contextRead || droppedRead) ? { [readPath]: droppedRead ? droppedNote : path.join(contextFolder, 'notes.txt') } : { [writePath]: marker, content: 'persisted' }) } }] }
+    : { role: 'assistant', content: JSON.stringify(lastUser?.content).includes('QUEUE_FOLLOWUP_') ? 'QUEUE_FOLLOWUP_DONE' : planningCheck ? 'PLAN_RESPONSE' : commandCheck ? 'COMMAND_RESPONSE' : droppedRead ? 'DROPPED_REFERENCE_READ' : JSON.stringify(lastUser?.content).includes('CONTINUE_AFTER_STOP') ? 'RESUMED_AFTER_STOP' : hasWrite ? 'Check complete: persistent session.' : 'Persistence test' };
+  response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  for (const [payload, reason] of [[delta, null], [{}, toolCall ? 'tool_calls' : 'stop']]) {
+    response.write(`data: ${JSON.stringify({ id: 'chatcmpl-local-test', object: 'chat.completion.chunk', created: 1,
+      model: body.model, choices: [{ index: 0, delta: payload, finish_reason: reason }] })}\n\n`);
+  }
+  response.end('data: [DONE]\n\n');
+});
+await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
+await mkdir(path.join(environment.XDG_CONFIG_HOME, 'opencode'), { recursive: true });
+const mcpFixture = path.join(directory, 'mcp-fixture.mjs');
+await writeFile(mcpFixture, `
+import { createInterface } from 'node:readline';
+const lines = createInterface({ input: process.stdin });
+lines.on('line', line => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  const result = request.method === 'initialize'
+    ? { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+    : request.method === 'tools/list' ? { tools: [] } : {};
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+});
+`);
+const pluginFixture = path.join(directory, 'fixture-plugin.mjs');
+await writeFile(pluginFixture, 'export const FixturePlugin = async () => ({});');
+const markdown = path.join(directory, 'project-analyst.md');
+const instructions = '# Role\nInvestigate the code and explain your conclusions with evidence.\nOnly write files when the user asks.';
+await writeFile(markdown, instructions);
+const customConfig = path.join(directory, 'enmaas-test.jsonc');
+const agentConfigFile = path.join(directory, 'agent-test.json');
+await writeFile(customConfig, '// Custom provider configuration\n' + JSON.stringify({ model: 'enmaas/rits/zai-org/glm-5-3', provider: {
+  enmaas: { name: 'EnMaaS', npm: '@ai-sdk/openai-compatible', options: { baseURL: `http://127.0.0.1:${provider.address().port}/v1`, apiKey: 'private-test-key' },
+  models: { 'rits/zai-org/glm-5-3': { name: 'GLM 5.3', limit: { context: 32000, output: 4000 } } } } } }));
+await writeFile(agentConfigFile, JSON.stringify({ model: 'custom/vendor/model', provider: {
+  custom: { name: 'Custom provider', npm: '@ai-sdk/openai-compatible', options: { baseURL: `http://127.0.0.1:${provider.address().port}/v1`, apiKey: 'private-test-key' },
+  models: { 'vendor/model': { name: 'Agent model', limit: { context: 32000, output: 4000 } } } } } }));
+const extraA = path.join(directory, 'runbook.md');
+const extraB = path.join(directory, 'incident-notes.md');
+await writeFile(extraA, '# Runbook\nSESSION_EXTRA_CONTEXT_ALPHA');
+await writeFile(extraB, '# Incident notes\nSESSION_EXTRA_CONTEXT_BETA');
+const emptyMarkdown = path.join(directory, 'empty.md');
+await writeFile(emptyMarkdown, '   ');
+const droppedNote = path.join(directory, 'dropped-note.txt');
+const droppedJSON = path.join(directory, "dropped config's.json");
+await writeFile(droppedNote, 'DROPPED_FILE_CONTENT_ALPHA');
+await writeFile(droppedJSON, '{"marker":"DROPPED_JSON_CONTENT"}');
+
+
+await writeFile(path.join(environment.XDG_CONFIG_HOME, 'opencode', 'opencode.json'), JSON.stringify({
+  command: { 'fixture-echo': { template: 'HARNESS_COMMAND $ARGUMENTS', description: 'Local test command' } },
+  plugin: [pathToFileURL(pluginFixture).href],
+  mcp: {
+    'fixture-connected': { type: 'local', command: [process.execPath, mcpFixture], environment: { TOKEN: 'do-not-display' } },
+    'fixture-disabled': { type: 'local', command: [process.execPath, mcpFixture], enabled: false },
+    'fixture-failed': { type: 'local', command: [process.execPath, path.join(directory, 'missing-mcp.mjs')] },
+  },
+  provider: { localtest: { npm: '@ai-sdk/openai-compatible', name: 'Local test provider',
+    options: { baseURL: `http://127.0.0.1:${provider.address().port}/v1`, apiKey: 'local-test' },
+    models: { test: { name: 'Test', limit: { context: 32000, output: 4000 } }, alternate: { name: 'Alternate', limit: { context: 32000, output: 4000 }, variants: { focused: { temperature: 0.1 } } } } } },
+}));
+
+async function waitUntil(expression, label) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    if (await evaluate(expression)) return;
+    await sleep(250);
+  }
+  throw new Error(`Timed out: ${label}. ${await evaluate('document.querySelector("#notice").textContent')}`);
+}
+
+async function boot() {
+  child = spawn(binary, [root, `--user-data-dir=${path.join(directory, 'electron')}`, '--remote-debugging-port=0', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows'], {
+    cwd: root, env: environment, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stderr.on('data', chunk => { output += chunk.toString(); });
+  child.stdout.on('data', chunk => { output += chunk.toString(); });
+  let targets;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const match = output.match(/DevTools listening on ws:\/\/(127\.0\.0\.1:\d+)/);
+    if (match) {
+      targets = await fetch(`http://${match[1]}/json/list`).then(r => r.json());
+      if (targets.some(t => t.type === 'page' && t.url.startsWith('file:'))) break;
+    }
+    if (child.exitCode !== null) throw new Error(output);
+    await sleep(200);
+  }
+  const target = targets?.find(t => t.type === 'page' && t.url.startsWith('file:'));
+  assert(target, `Electron did not open: ${output}`);
+  socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  socket.onmessage = event => {
+    const message = JSON.parse(event.data);
+    if (message.id) {
+      const request = pending.get(message.id);
+      pending.delete(message.id);
+      if (message.error) request?.reject(new Error(JSON.stringify(message.error)));
+      else request?.resolve(message.result);
+    } else if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails);
+  };
+  await command('Runtime.enable');
+  await command('Page.bringToFront');
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if (await evaluate('!!window.desk && document.readyState === "complete" && typeof refresh === "function"')) return;
+    await sleep(100);
+  }
+  throw new Error('Renderer did not initialize');
+}
+function command(method, params = {}) {
+  const id = ++sequence;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 60000);
+    pending.set(id, { resolve: result => { clearTimeout(timer); resolve(result); }, reject: error => { clearTimeout(timer); reject(error); } });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+}
+async function evaluate(expression) {
+  const result = await command('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+  if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+  return result.result.value;
+}
+async function openAgentContext(id) {
+  const point = await evaluate(`(() => {
+    const row = document.querySelector('.agent-row[data-agent-id="${id}"] .agent-choice');
+    row.scrollIntoView({ block: 'nearest' });
+    const bounds = row.getBoundingClientRect();
+    return { x: bounds.left + 20, y: bounds.top + bounds.height / 2 };
+  })()`);
+  await command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'right', clickCount: 1, ...point });
+  await command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'right', clickCount: 1, ...point });
+  await waitUntil('document.querySelector("#agent-context-menu").matches(":popover-open")', 'agent context menu');
+}
+async function screenshot(name) {
+  const result = await command('Page.captureScreenshot', { format: 'png' });
+  await writeFile(path.join(directory, `${name}.png`), Buffer.from(result.data, 'base64'));
+}
+async function crash() {
+  if (process.platform === 'win32') return shutdown();
+  const rows = execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n')
+    .map(line => line.trim().split(/\s+/).map(Number));
+  const descendants = new Set([child.pid]);
+  let previous;
+  do {
+    previous = descendants.size;
+    for (const [pid, parent] of rows) if (descendants.has(parent)) descendants.add(pid);
+  } while (descendants.size !== previous);
+  const stopped = new Promise(resolve => child.once('exit', resolve));
+  socket?.close();
+  // Only terminate the isolated Electron test process and its captured children.
+  for (const pid of descendants) {
+    try { process.kill(pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+  }
+  await stopped;
+}
+async function shutdown() {
+  if (!child || child.exitCode !== null || child.signalCode) return;
+  const stopped = new Promise(resolve => child.once('exit', resolve));
+  const force = setTimeout(() => child.kill('SIGTERM'), 8000);
+  try { await evaluate('setTimeout(() => window.close(), 100)'); }
+  catch { child.kill('SIGTERM'); }
+  socket?.close();
+  await stopped;
+  clearTimeout(force);
+}
+
+const unsupportedCheck = process.argv.includes('--unsupported');
+if (unsupportedCheck) {
+  const fakeBinary = path.join(directory, 'opencode-unsupported');
+  await writeFile(fakeBinary, `#!${process.execPath}\nconsole.log('opencode v3.0.0');\n`, { mode: 0o700 });
+  environment.OPENCODE_BINARY = fakeBinary;
+  const fixture = new Store(path.join(directory, 'electron', 'workspace'));
+  await fixture.load();
+  const profile = await fixture.saveProfile({ name: 'Existing agent', instructions: 'Keep my history', repositories: [], mcp: '{}' });
+  fixture.data.sessions.push({ id: 'existing-session', title: 'Existing conversation', profile, nativeID: 'ses_existing', directory: repository, createdAt: new Date().toISOString(), archived: false });
+  await fixture.save();
+}
+try {
+  await boot();
+  const initial = await evaluate('window.desk.workspace()');
+  assert(initial.dataDirectory.startsWith(directory), `Test must use isolated data: ${initial.dataDirectory}`);
+  assert.equal(initial.appVersion, expectedVersion);
+  await evaluate('refresh()');
+  assert.equal(await evaluate('document.title'), `Agent Desk ${expectedVersion}`);
+  assert(await evaluate('document.querySelector(".brand").textContent.includes("Agent Desk")'));
+  await evaluate('refresh()');
+  assert.equal(await evaluate('document.querySelector(".version").textContent'), `v${expectedVersion}`);
+  if (unsupportedCheck) {
+    await evaluate('refresh()');
+    await evaluate('selectSession("existing-session")');
+    const started = Date.now();
+    await evaluate('openDelete("session", "existing-session"); document.querySelector("#confirm-delete").click()');
+    await waitUntil('!document.querySelector("#delete-error").hidden && !document.querySelector("#confirm-delete").disabled && !document.querySelector("#cancel-delete").disabled', 'unsupported deletion returns control');
+    assert(Date.now() - started < 5000, 'unsupported version must fail promptly');
+    assert.match(await evaluate('document.querySelector("#delete-error").textContent'), /OpenCode 3.0.0 is not supported/);
+    assert.equal((await evaluate('window.desk.workspace()')).sessions.length, 1);
+    await screenshot('unsupported-deletion');
+    await evaluate('document.querySelector("#cancel-delete").click()');
+    assert.equal(await evaluate('document.querySelector("#delete-dialog").open'), false);
+    await shutdown();
+    await boot();
+    assert.equal((await evaluate('window.desk.workspace()')).sessions.length, 1);
+    assert.deepEqual(errors, []);
+    console.log(`PASS: Unsupported OpenCode deletion fails promptly, preserves history, restores both buttons and allows closing the dialog. Session survives restart.\nScreenshots: ${directory}`);
+  } else {
+  assert.equal((await evaluate('window.desk.workspace()')).keepAwake, false);
+  await assert.rejects(evaluate('window.desk.setKeepAwake("yes")'), /Keep awake must be on or off/);
+  const ownDisplayAssertions = pid => process.platform === 'darwin' ? execFileSync('/usr/bin/pmset', ['-g', 'assertions'], {encoding:'utf8'}).split('\n').filter(line => line.includes(`pid ${pid}(`) && /PreventUserIdleDisplaySleep|NoDisplaySleepAssertion/.test(line)) : [];
+  const expectDisplayAssertions = async (pid, count, label) => {
+    if (process.platform !== 'darwin') return;
+    for (let attempt = 0; attempt < 50; attempt++) { if (ownDisplayAssertions(pid).length === count) return; await sleep(100); }
+    assert.equal(ownDisplayAssertions(pid).length, count, label);
+  };
+  await evaluate('document.querySelector("#keep-awake").click()');
+  await waitUntil('document.querySelector("#keep-awake").getAttribute("aria-pressed") === "true" && !document.querySelector("#keep-awake").disabled', 'keep awake enabled');
+  assert.equal((await evaluate('window.desk.workspace()')).keepAwake, true);
+  assert.equal(await evaluate('window.desk.setKeepAwake(true)'), true, 'enabling again keeps one blocker');
+  await expectDisplayAssertions(child.pid, 1, 'native OS display-sleep assertion exists');
+  await screenshot('keep-awake-on');
+  await evaluate('document.querySelector("#keep-awake").click()');
+  await waitUntil('document.querySelector("#keep-awake").getAttribute("aria-pressed") === "false" && !document.querySelector("#keep-awake").disabled', 'keep awake disabled');
+  await expectDisplayAssertions(child.pid, 0, 'switching off releases the OS assertion');
+  await evaluate('window.desk.setKeepAwake(true)');
+  const awakeProcess = child.pid;
+  await shutdown();
+  await expectDisplayAssertions(awakeProcess, 0, 'closing the app releases its assertion');
+  await boot(); await evaluate('refresh()');
+  assert.equal((await evaluate('window.desk.workspace()')).keepAwake, false, 'keep awake starts off on the next launch');
+  assert.equal(await evaluate('document.querySelector("#keep-awake").getAttribute("aria-pressed")'), 'false');
+  await screenshot('welcome');
+  assert.equal(await evaluate('document.documentElement.dataset.theme'), 'dark');
+  await evaluate('document.querySelector("#theme-toggle").click()');
+  assert.equal(await evaluate('getComputedStyle(document.documentElement).colorScheme'), 'light');
+  assert.equal(await evaluate('getComputedStyle(document.body).backgroundColor'), 'rgb(246, 248, 249)');
+  await screenshot('welcome-light');
+  for (const theme of ['light', 'dark']) {
+    if (await evaluate('document.documentElement.dataset.theme') !== theme) await evaluate('document.querySelector("#theme-toggle").click()');
+    for (const palette of ['green', 'blue', 'pink']) {
+      await evaluate(`document.querySelector("#palette-choice").click(); document.querySelector('#palette-menu button[data-palette="${palette}"]').click()`);
+      assert.equal(await evaluate('document.documentElement.dataset.palette'), palette);
+      assert.equal(await evaluate('document.querySelector("#palette-choice").dataset.palette'), palette);
+      await new Promise(resolve => setTimeout(resolve, 180));
+      const contrast = await evaluate(`(() => {
+        const button = document.createElement('button'); button.className = 'primary'; document.body.append(button);
+        const style = getComputedStyle(button);
+        const luminance = color => color.match(/[\\d.]+/g).slice(0, 3).map(Number).map(c => { c /= 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; }).reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], 0);
+        const a = luminance(style.backgroundColor), b = luminance(style.color); button.remove();
+        return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+      })()`);
+      assert(contrast >= 4.5, `${theme}/${palette} button text contrast: ${contrast}`);
+    }
+  }
+  await evaluate('document.querySelector("#theme-toggle").click()');
+  await screenshot('pastel-pink-light');
+
+  await evaluate('document.querySelector("#new-session").click()');
+  assert(await evaluate('document.querySelector("#session-dialog").open'));
+  assert(await evaluate('document.querySelector("#start-session").disabled'));
+  await evaluate('document.querySelector("#new-session-name").value = "Nightly investigation 3993"');
+  await screenshot('new-session');
+  const documentRoot = await command('DOM.getDocument');
+  const extraInput = await command('DOM.querySelector', { nodeId: documentRoot.root.nodeId, selector: '#extra-context-files' });
+  await command('DOM.setFileInputFiles', { nodeId: extraInput.nodeId, files: [extraA, extraB] });
+  await waitUntil('extraContextFiles.length === 2 && !extraContextLoading', 'multiple context files selected');
+  await evaluate('document.querySelector("#extra-context-list .icon").click()');
+  assert.equal(await evaluate('extraContextFiles.length'), 1);
+  await evaluate('document.querySelector("#extra-context-files").value = ""');
+  await command('DOM.setFileInputFiles', { nodeId: extraInput.nodeId, files: [extraA, extraB] });
+  await waitUntil('extraContextFiles.length === 2 && !extraContextLoading', 'context files deduplicated');
+  await screenshot('extra-markdown-context');
+  const fileInput = await command('DOM.querySelector', { nodeId: documentRoot.root.nodeId, selector: '#agent-file' });
+  await command('DOM.setFileInputFiles', { nodeId: fileInput.nodeId, files: [emptyMarkdown] });
+  await waitUntil('document.querySelector("#session-error").textContent.includes("empty")', 'empty import validation');
+  assert.equal((await evaluate('window.desk.workspace()')).profiles.length, 0);
+  await command('DOM.setFileInputFiles', { nodeId: fileInput.nodeId, files: [markdown] });
+  await waitUntil('document.querySelector("#include-context-dialog").open', 'context folder choice');
+  await evaluate('document.querySelector("#file-only").click()');
+  await waitUntil('document.querySelector("#agent-dialog").open', 'imported agent preview');
+  assert.equal(await evaluate('document.querySelector("#agent-name").value'), 'project-analyst');
+  assert.equal(await evaluate('document.querySelector("#agent-instructions").value'), instructions);
+  await evaluate(`document.querySelector("#agent-model").value = "localtest/test"; document.querySelector("#agent-mcp").value = '{"fixture-profile-disabled":{"enabled":false}}'`);
+  await screenshot('import-preview');
+  await evaluate('document.querySelector("#agent-form").requestSubmit()');
+  await waitUntil('!busy && !sending && document.querySelector("#status").textContent === "Ready" && !document.querySelector("#send").disabled', 'imported agent session');
+  const created = await evaluate('window.desk.workspace()');
+  assert.equal(created.sessions.length, 1);
+  assert.equal(created.sessions[0].title, 'Nightly investigation 3993');
+  assert.equal(created.sessions[0].autoApprove, false);
+  assert(created.sessions[0].updatedAt);
+  assert.equal(created.sessions[0].profile.id, created.profiles[0].id);
+  assert.equal(created.sessions[0].profile.instructions, instructions);
+  assert.equal(created.sessions[0].extraContext.length, 2);
+  assert.equal(created.profiles[0].instructions, instructions);
+  await writeFile(extraA, '# Source changed after session creation');
+  assert.deepEqual(created.sessions[0].profile.repositories, []);
+  assert.equal(created.sessions[0].profile.contextDirectory, null);
+  assert(created.sessions[0].directory.startsWith(initial.dataDirectory));
+  marker = path.join(created.sessions[0].directory, 'marker.txt');
+  assert.equal(await evaluate('document.querySelector("#status").textContent'), 'Ready');
+  await evaluate('document.querySelector("#prompt").value = "Create marker.txt to check persistence"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('document.querySelector("#requests").textContent.includes("Approval required")', 'tool permission');
+  assert.equal(await evaluate(`document.querySelector('.session-row[data-session-id="${created.sessions[0].id}"] .session-state').dataset.state`), 'waiting');
+  await screenshot('approval');
+  await evaluate('document.querySelector("#delete-session").click(); document.querySelector("#confirm-delete").click()');
+  await waitUntil('document.querySelector("#delete-error").textContent.includes("Stop the running turn")', 'running session deletion blocked');
+  assert((await evaluate('window.desk.workspace()')).sessions.some(session => session.id === created.sessions[0].id));
+  await evaluate('document.querySelector("#cancel-delete").click()');
+  assert(await evaluate('document.querySelector("#requests").textContent.includes("Allow matching actions")'));
+  await evaluate('[...document.querySelectorAll("#requests button")].find(button => button.textContent === "Allow matching actions").click()');
+  await waitUntil('document.querySelector("#messages").textContent.includes("Check complete")', 'assistant response');
+  assert.equal(await readFile(marker, 'utf8'), 'persisted');
+  await waitUntil(`document.querySelector('.session-row[data-session-id="${created.sessions[0].id}"] .session-state').dataset.state === 'done'`, 'completed session check');
+  const afterMessage = await evaluate('window.desk.workspace()');
+  assert.equal(afterMessage.sessions[0].title, 'Nightly investigation 3993');
+  assert(Date.parse(afterMessage.sessions[0].updatedAt) >= Date.parse(created.sessions[0].updatedAt));
+  const modelInput = JSON.stringify(inferenceRequests);
+  assert(modelInput.includes('SESSION_EXTRA_CONTEXT_ALPHA'));
+  assert(modelInput.includes('SESSION_EXTRA_CONTEXT_BETA'));
+  assert(!modelInput.includes('Source changed after session creation'));
+  assert(await evaluate('document.querySelector("#context-content").textContent.includes("runbook.md")'));
+
+
+  const composerDraft = 'Look at https://example.com/thread?id=42 and [guide](https://example.com/guide).\nSee `/tmp/a file.md` <img src=x onerror=alert(1)>.';
+  await evaluate(`document.querySelector('#prompt').value = ${JSON.stringify(composerDraft)}; document.querySelector('#prompt').dispatchEvent(new Event('input'))`);
+  assert.equal(await evaluate('document.querySelector("#prompt-highlights").textContent'), composerDraft, 'composer keeps all literal Markdown and HTML text');
+  assert.equal(await evaluate('document.querySelectorAll("#prompt-highlights a").length'), 3);
+  assert.equal(await evaluate('document.querySelectorAll("#prompt-highlights img, #prompt-highlights script").length'), 0);
+  assert.equal(await evaluate('document.querySelector("#prompt-highlights").getBoundingClientRect().width === document.querySelector("#prompt").clientWidth'), true);
+  assert(await evaluate('[...document.querySelectorAll("#prompt-highlights a")].every(link => link.tabIndex === -1)'));
+  const composerLinkPoint = await evaluate(`(() => {
+    window.composerLinkOpens = 0;
+    const link = document.querySelector('#prompt-highlights a');
+    link.onclick = event => { event.preventDefault(); window.composerLinkOpens++; window.composerLinkModifier = event.metaKey || event.ctrlKey; };
+    const rect = link.getClientRects()[0]; return {x:rect.left + 12,y:rect.top + rect.height / 2};
+  })()`);
+  for (const modifiers of [0,4,2]) {
+    await command('Input.dispatchMouseEvent', {type:'mousePressed',...composerLinkPoint,button:'left',clickCount:1,modifiers});
+    await command('Input.dispatchMouseEvent', {type:'mouseReleased',...composerLinkPoint,button:'left',clickCount:1,modifiers});
+    assert.equal(await evaluate('window.composerLinkOpens'), modifiers === 0 ? 0 : modifiers === 4 ? 1 : 2);
+  }
+  assert(await evaluate('window.composerLinkModifier'));
+  assert.equal(await evaluate('document.querySelector("#prompt").value'), composerDraft);
+  await screenshot('composer-links');
+  await evaluate(`document.querySelector('#prompt').value = ${JSON.stringify('Line\n'.repeat(20) + 'https://example.com/end')}; document.querySelector('#prompt').dispatchEvent(new Event('input')); document.querySelector('#prompt').scrollTop = 10000; document.querySelector('#prompt').dispatchEvent(new Event('scroll'))`);
+  assert(await evaluate('document.querySelector("#prompt-highlights").style.transform.includes(String(-document.querySelector("#prompt").scrollTop))'));
+  await evaluate('document.querySelector("#prompt").value = ""; document.querySelector("#prompt").dispatchEvent(new Event("input"))');
+  assert.equal(await evaluate('document.querySelector("#prompt-highlights").textContent'), '');
+
+  const beforeFileDrop = inferenceRequests.length;
+  const referencePrefix = 'Read the dropped note here: ';
+  await evaluate(`document.querySelector('#prompt').value = ${JSON.stringify(referencePrefix + ' and explain it.')}; document.querySelector('#prompt').setSelectionRange(${referencePrefix.length}, ${referencePrefix.length})`);
+  const referenceDropPoint = await evaluate(`(() => { const rect = document.querySelector('#composer').getBoundingClientRect(); return { x:rect.left + rect.width / 2, y:rect.top + 20 }; })()`);
+  for (const type of ['dragEnter','dragOver','drop']) await command('Input.dispatchDragEvent', {type,...referenceDropPoint,data:{items:[],files:[droppedNote,droppedJSON],dragOperationsMask:1}});
+  const expectedReferenceMessage = referencePrefix + '`' + droppedNote + '` `' + droppedJSON + '` and explain it.';
+  await waitUntil(`!resolvingFiles && document.querySelector('#prompt').value === ${JSON.stringify(expectedReferenceMessage)}`, 'file paths inserted into the message at the caret');
+  assert.equal(inferenceRequests.length, beforeFileDrop, 'dropping files does not send the message');
+  assert(!await evaluate('document.querySelector("#conversation").classList.contains("dragging-files")'));
+  assert.equal(await readFile(droppedNote, 'utf8'), 'DROPPED_FILE_CONTENT_ALPHA');
+  await screenshot('dropped-file-references');
+  await evaluate('document.querySelector("#composer").requestSubmit()');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await waitUntil('document.querySelector("#messages").textContent.includes("DROPPED_REFERENCE_READ") || document.querySelector("#requests").textContent.includes("Approval required")', 'agent reads referenced file');
+    if (await evaluate('document.querySelector("#messages").textContent.includes("DROPPED_REFERENCE_READ")')) break;
+    const approvedPattern = await evaluate('document.querySelector("#requests .request pre").textContent');
+    await evaluate('[...document.querySelectorAll("#requests button")].find(button => button.textContent === "Allow once").click()');
+    await waitUntil(`!document.querySelector('#requests .request pre') || document.querySelector('#requests .request pre').textContent !== ${JSON.stringify(approvedPattern)}`, 'approved request removed before replying again');
+  }
+  await waitUntil('document.querySelector("#messages").textContent.includes("DROPPED_REFERENCE_READ") && !busy && !sending', 'referenced document read completed');
+  assert(JSON.stringify(inferenceRequests.slice(beforeFileDrop)).includes('DROPPED_FILE_CONTENT_ALPHA'), 'the agent reads the original file through its tool');
+  assert(JSON.stringify(inferenceRequests.slice(beforeFileDrop)).includes(droppedJSON));
+  assert(await evaluate(`document.querySelector('#messages').textContent.includes(${JSON.stringify(droppedNote)})`));
+  const pressEscape = async (repeat = false) => {
+    await command('Input.dispatchKeyEvent', { type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27, autoRepeat:repeat });
+    await command('Input.dispatchKeyEvent', { type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27 });
+  };
+  await evaluate('document.querySelector("#prompt").value = "STOP_CHECK"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('busy && !sending && !document.querySelector("#stop").hidden', 'agent busy before Escape shortcut');
+  await pressEscape();
+  await sleep(900);
+  assert.notEqual((await evaluate(`window.desk.sessionState(${JSON.stringify(created.sessions[0].id)})`)).status.type, 'idle', 'one Esc does not stop');
+  await pressEscape();
+  await pressEscape(true);
+  await sleep(100);
+  assert.notEqual((await evaluate(`window.desk.sessionState(${JSON.stringify(created.sessions[0].id)})`)).status.type, 'idle', 'slow presses and held Esc do not stop');
+  await evaluate('document.querySelector("#rename").click()');
+  assert(await evaluate('document.querySelector("#name-dialog").open'));
+  await pressEscape();
+  await waitUntil('!document.querySelector("#name-dialog").open', 'Esc dismisses dialog normally');
+  assert.notEqual((await evaluate(`window.desk.sessionState(${JSON.stringify(created.sessions[0].id)})`)).status.type, 'idle');
+  await command('Input.dispatchKeyEvent', { type:'keyDown', key:'Shift', code:'ShiftLeft' });
+  await command('Input.dispatchKeyEvent', { type:'keyUp', key:'Shift', code:'ShiftLeft' });
+  await pressEscape();
+  await pressEscape();
+  await waitUntil('!busy && !sending && document.querySelector("#stop").hidden && !document.querySelector("#send").disabled', 'double Escape stops native turn');
+  assert(await evaluate('document.querySelector("#messages").textContent.includes("STOP_CHECK")'));
+  await evaluate('document.querySelector("#prompt").value = "CONTINUE_AFTER_STOP"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('document.querySelector("#messages").textContent.includes("RESUMED_AFTER_STOP") && !busy && !sending', 'conversation continues after stopping');
+
+  // Follow-ups stay durably admitted while an inference is active; double Esc
+  // interrupts that inference and hands the existing inbox messages to the next one.
+  const queuedSession = created.sessions[0].id;
+  const queueStart = inferenceRequests.length;
+  await evaluate('document.querySelector("#prompt").value = "STOP_CHECK queue steering"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('busy && !sending && !document.querySelector("#send").disabled', 'send enabled during an active turn');
+  await evaluate(`document.querySelector('.session-row[data-session-id="${queuedSession}"] .session-menu-toggle').click()`);
+  assert(await evaluate('document.querySelector("#session-context-fork").disabled'));
+  await pressEscape();
+  assert.notEqual((await evaluate(`window.desk.sessionState(${JSON.stringify(queuedSession)})`)).status.type, 'idle', 'dismissing the menu leaves the running turn alone');
+
+  while (inferenceRequests.length === queueStart) await sleep(50);
+  for (const text of ['QUEUE_FOLLOWUP_FIRST', 'QUEUE_FOLLOWUP_SECOND']) {
+    await evaluate(`document.querySelector('#prompt').value = ${JSON.stringify(text)}; document.querySelector('#composer').requestSubmit()`);
+    await waitUntil(`!sending && document.querySelector('#prompt').value === '' && document.querySelector('#messages').textContent.includes(${JSON.stringify(text)})`, 'queued message admitted and shown');
+  }
+  assert.equal(await evaluate('document.querySelectorAll(".queued-label").length'), 2);
+  assert(!JSON.stringify(inferenceRequests.slice(queueStart)).includes('QUEUE_FOLLOWUP_FIRST'), 'follow-ups do not interrupt active inference');
+  await screenshot('queued-messages');
+  await pressEscape(); await pressEscape();
+  await waitUntil('!busy && !sending && document.querySelector("#messages").textContent.includes("QUEUE_FOLLOWUP_DONE") && document.querySelectorAll(".queued-label").length === 0', 'double Esc resumes the native inbox');
+  let delivered = inferenceRequests.slice(queueStart).find(request => JSON.stringify(request).includes('QUEUE_FOLLOWUP_SECOND'));
+  assert(delivered, 'queued messages reached the model');
+  for (const text of ['QUEUE_FOLLOWUP_FIRST', 'QUEUE_FOLLOWUP_SECOND']) assert.equal(JSON.stringify(delivered.messages).split(text).length - 1, 1, 'each follow-up delivered once');
+
+  await evaluate('document.querySelector("#prompt").value = "AUTO_QUEUE_SLOW"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('busy && !sending', 'automatic queue turn running');
+  await evaluate('document.querySelector("#prompt").value = "QUEUE_FOLLOWUP_AUTOMATIC"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('!sending && document.querySelector("#prompt").value === ""', 'automatic follow-up admitted');
+  await waitUntil('!busy && document.querySelector("#messages").textContent.includes("QUEUE_FOLLOWUP_AUTOMATIC") && document.querySelectorAll(".queued-label").length === 0', 'follow-up consumed after normal completion');
+  assert(inferenceRequests.some(request => JSON.stringify(request).includes('QUEUE_FOLLOWUP_AUTOMATIC')));
+
+  const recoveryStart = inferenceRequests.length;
+  await evaluate('document.querySelector("#prompt").value = "STOP_CHECK queued restart"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('busy && !sending', 'queue recovery turn started');
+  while (inferenceRequests.length === recoveryStart) await sleep(50);
+  await evaluate('document.querySelector("#prompt").value = "QUEUE_FOLLOWUP_RECOVERED"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('!sending && document.querySelectorAll(".queued-label").length === 1', 'queue saved before abrupt closure');
+  await crash(); await boot();
+  await evaluate(`refresh().then(() => selectSession(${JSON.stringify(queuedSession)}))`);
+  await waitUntil('!busy && document.querySelectorAll(".queued-label").length === 1 && !document.querySelector(".resume-message").hidden', 'queued message restored with Continue');
+  assert(!JSON.stringify(inferenceRequests.slice(recoveryStart)).includes('QUEUE_FOLLOWUP_RECOVERED'), 'reopening does not silently execute parked messages');
+  await evaluate('document.querySelector(".resume-message").click()');
+  await waitUntil('!busy && document.querySelectorAll(".queued-label").length === 0', 'Continue wakes the existing inbox after restart');
+  delivered = inferenceRequests.slice(recoveryStart).find(request => JSON.stringify(request).includes('QUEUE_FOLLOWUP_RECOVERED'));
+  assert(delivered);
+  assert.equal(JSON.stringify(delivered.messages).split('QUEUE_FOLLOWUP_RECOVERED').length - 1, 1);
+
+  // Check real recorded timestamps, grouping across midnight and the date shown
+  // while scrolling in either direction. Missing timestamps must not be invented.
+  await evaluate('clearTimeout(pollTimer)');
+  const timestampPreview = Array.from({length:10}, (_, index) => ({
+    info:{id:`dated-${index}`,role:index % 2 ? 'assistant' : 'user',agent:'desk',providerID:'localtest',modelID:'test',time:{created:Date.UTC(2026,10,30 + Math.floor(index / 5),12,index)}},
+    parts:[{type:'text',text:`Dated update ${index}\n` + 'Conversation detail. '.repeat(140)}],
+  }));
+  await evaluate(`renderMessages(${JSON.stringify(timestampPreview)}); document.querySelector('#messages').style.scrollBehavior = 'auto'; document.querySelector('#messages').scrollTop = 0; updateConversationDate()`);
+  assert.equal(await evaluate('document.querySelectorAll("#messages time.message-timestamp").length'), 10);
+  assert.equal(await evaluate('document.querySelector("#messages time").dateTime'), new Date(timestampPreview[0].info.time.created).toISOString());
+  assert(await evaluate('document.querySelector("#messages time").title.includes("2026")'));
+  assert.equal(await evaluate('document.querySelector(".conversation-date span").textContent'), '30 Nov 2026');
+  assert(await evaluate(`(() => {
+    const entry = document.querySelector('.message-entry.has-timestamp');
+    const content = entry.querySelector('.message-content');
+    const timestamp = entry.querySelector('time');
+    return Math.abs(entry.getBoundingClientRect().width - content.getBoundingClientRect().width) < 1 && timestamp.getBoundingClientRect().right < entry.closest('article').getBoundingClientRect().left;
+  })()`), 'timestamps sit outside the message and consume no content width');
+  await screenshot('conversation-timestamps');
+  await evaluate('document.querySelector("#messages").scrollTop = document.querySelector("#messages").scrollHeight');
+  await waitUntil('document.querySelector(".conversation-date span").textContent === "01 Dec 2026"', 'scrolling date changes to the later day');
+  await screenshot('conversation-scroll-date');
+  await evaluate('document.querySelector("#messages").scrollTop = 0');
+  await waitUntil('document.querySelector(".conversation-date span").textContent === "30 Nov 2026"', 'scrolling back restores the earlier date');
+  assert.equal(await evaluate('messageCreated({info:{time:{created:Infinity}},parts:[]})'), null);
+  assert.equal(await evaluate('messageCreated({info:{time:{created:-1}},parts:[]})'), null);
+  assert.equal(await evaluate('messageCreated({info:{},parts:[{type:"reasoning",time:{created:12345}}]})'), 12345);
+  await evaluate(`renderMessages(${JSON.stringify([{info:{role:'assistant',agent:'desk',time:{created:Date.UTC(2026,10,30,12)}},parts:[]},{info:{role:'assistant',agent:'desk',time:{created:Date.UTC(2026,11,1,12)}},parts:[]}])})`);
+  assert.equal(await evaluate('document.querySelectorAll("#messages .message.assistant").length'), 2, 'day boundaries split grouped responses');
+  await evaluate('renderMessages([{info:{role:"user"},parts:[{type:"text",text:"Legacy message"}]}])');
+  assert.equal(await evaluate('document.querySelectorAll("#messages time").length'), 0);
+  assert(await evaluate('document.querySelector(".conversation-date").hidden'));
+  await evaluate('document.querySelector("#messages").style.scrollBehavior = ""');
+
+  const groupedPreview = [
+    { info: { role: 'user' }, parts: [{ type: 'text', text: 'Check the build failures.' }] },
+    { info: { role: 'assistant', agent: 'desk', providerID: 'localtest', modelID: 'test' }, parts: [{ type: 'reasoning', id: 'thought-1', text: 'Check the build metadata before opening the report.', time: { created: 1000, completed: 9400 } }, { type: 'tool', id: 'tool-1', time: { created: 1000, ran: 2000, completed: 4500 }, tool: 'shell', state: { status: 'completed', input: { command: 'Inspect build metadata\nFetch screenshots' }, output: 'Metadata available' } }] },
+    { info: { role: 'assistant', agent: 'desk', providerID: 'localtest', modelID: 'test' }, parts: [{ type: 'text', text: 'Checking the configuration and the Jenkins URLs.' }, { type: 'tool', tool: 'shell', state: { status: 'completed', input: { description: 'Check Jenkins configuration', command: 'cat config.json' }, output: 'Configuration checked' } }, { type: 'reasoning', id: 'thought-2', text: 'Compare the configuration with the failed build.', time: { start: 10000, end: 22800 } }] },
+    { info: { role: 'assistant', agent: 'desk', providerID: 'localtest', modelID: 'test' }, parts: [{ type: 'tool', tool: 'read', state: { status: 'completed', input: { path: '/workspace/reports/latest.md' }, output: 'Test results read' } }] },
+    { info: { role: 'assistant', agent: 'desk', providerID: 'localtest', modelID: 'alternate' }, parts: [{ type: 'text', text: 'Reviewing the results with the alternate model.' }] },
+    { info: { role: 'user' }, parts: [{ type: 'text', text: 'Continue with the original model.' }] },
+    { info: { role: 'assistant', agent: 'desk', providerID: 'localtest', modelID: 'test' }, parts: [{ type: 'text', text: 'Final analysis <img src=x onerror=alert(1)>.' }] },
+    { info: { role: 'assistant', error: { data: { message: 'Example error preserved with this response.' } } }, parts: [] },
+  ];
+  await evaluate(`renderMessages(${JSON.stringify(groupedPreview)})`);
+  assert.equal(await evaluate('document.querySelectorAll("#messages .message.assistant").length'), 3);
+  assert.equal(await evaluate('document.querySelectorAll("#messages .message.assistant > .message-label").length'), 3);
+  assert.equal(await evaluate('document.querySelectorAll("#messages .message.user").length'), 2);
+  assert.equal(await evaluate('document.querySelectorAll("#messages .tool").length'), 3);
+  assert.equal(await evaluate('document.querySelector("#messages .tool-preview").textContent'), 'Inspect build metadata…');
+  assert.equal(await evaluate('document.querySelectorAll("#messages .tool-preview")[1].textContent'), 'Check Jenkins configuration');
+  assert.equal(await evaluate('document.querySelectorAll("#messages .tool-preview")[2].textContent'), '/workspace/reports/latest.md');
+  assert.equal(await evaluate('toolPreview({state:{input:{command:"x".repeat(180)}}})'), 'x'.repeat(160) + '…');
+  assert.equal(await evaluate('toolPreview({state:{input:{pattern:"FAIL|ERROR",path:"reports/"}}})'), 'FAIL|ERROR · reports/');
+  assert.equal(await evaluate('toolPreview({state:{input:{}}})'), '');
+  assert.equal(await evaluate('document.querySelector("#messages .activity-summary").textContent'), '3 commands · 2 thoughts');
+  assert.equal(await evaluate('document.querySelectorAll("#messages .thought").length'), 2);
+  assert.equal(await evaluate('document.querySelector("#messages .thought summary").firstChild.textContent'), 'Thought');
+  assert.equal(await evaluate('document.querySelector("#messages .thought .activity-duration").textContent'), ' · 8.4s');
+  assert.equal(await evaluate('document.querySelector("#messages .thought-preview").textContent'), 'Check the build metadata before opening the report.');
+  assert.equal(await evaluate('textPreview("  \\nFirst line\\nMore detail")'), 'First line…');
+  assert.equal(await evaluate('textPreview("x".repeat(180))'), 'x'.repeat(160) + '…');
+  assert.equal(await evaluate('textPreview(undefined)'), '');
+  assert.equal(await evaluate('document.querySelector("#messages .tool summary").firstChild.textContent'), 'Command · shell · completed');
+  assert.equal(await evaluate('document.querySelector("#messages .tool .activity-duration").textContent'), ' · 2.5s');
+  assert.equal(await evaluate('activityDuration({state:{time:{start:2000,end:1000}}})'), null);
+  assert.equal(await evaluate('activityDuration({state:{status:"completed",time:{start:1000}}})'), null);
+  assert.equal(await evaluate(`(() => { const node = activityDuration({state:{time:{start:1000}}}, true); document.querySelector('#messages').append(node); refreshActivityDurations(9400); const text = node.textContent; node.remove(); return text; })()`), ' · 8.4s');
+  await evaluate('document.querySelector("#messages .thought").open = true; document.querySelector("#messages .tool").open = true');
+  assert.equal(await evaluate('getComputedStyle(document.querySelector("#messages .thought-preview")).display'), 'none');
+  await evaluate(`renderMessages(${JSON.stringify(groupedPreview)})`);
+  assert(await evaluate('document.querySelector("#messages .thought").open && document.querySelector("#messages .tool").open'));
+  assert(await evaluate('document.querySelector("#messages .thought").textContent.includes("Check the build metadata")'));
+  await evaluate('document.querySelector("#messages .thought").open = false; document.querySelector("#messages .tool").open = false; document.querySelector("#messages").scrollTop = 0');
+  await screenshot('commands-and-thoughts');
+
+
+  assert.equal(await evaluate('document.querySelectorAll("#messages img").length'), 0);
+  assert(await evaluate('document.querySelector("#messages .message-error").textContent.includes("Example error preserved")'));
+  assert(await evaluate('document.querySelectorAll("#messages .message.assistant")[1].textContent.includes("Alternate")'));
+  await evaluate('document.querySelector("#messages .tool").open = true');
+  assert(await evaluate('document.querySelector("#messages .tool").textContent.includes("Metadata available")'));
+  assert(await evaluate('document.querySelector("#messages .tool").textContent.includes("Fetch screenshots")'));
+  await evaluate('document.querySelector("#messages .tool").open = false');
+
+  const markdownSample = [
+    '## Build summary', '', '**No test results** were published. The result is `FAILURE`, rather than `UNSTABLE`.', '',
+    'See [the investigation](https://example.com/issues/42) and `reports/latest.html`.', '',
+    '```groovy', 'def results = currentBuild.result', 'println results', '```', '',
+    '| Build | Status |', '| --- | --- |', '| 4286 | **Failed** |', '| 4288 | Skipped |', '',
+    '- [x] Review the report', '- [ ] Re-run the build', '', '> Check the publication stage first.',
+  ].join('\n');
+  const markdownPreview = [{ info: { role:'assistant', agent:'desk', providerID:'localtest', modelID:'test' }, parts: [
+    { type:'reasoning', text:'### Investigation\n\nCompare **the evidence** before drawing a conclusion.', time:{created:1000,completed:2200} },
+    { type:'text', text:markdownSample },
+  ] }];
+  await evaluate(`renderMessages(${JSON.stringify(markdownPreview)})`);
+  assert.equal(await evaluate('document.querySelector("#messages .message-text h2").textContent'), 'Build summary');
+  assert.equal(await evaluate('document.querySelector("#messages .message-text strong").textContent'), 'No test results');
+  assert.equal(await evaluate('document.querySelectorAll("#messages table tbody tr").length'), 2);
+  assert.equal(await evaluate('document.querySelector("#messages pre code").textContent.trim()'), 'def results = currentBuild.result\nprintln results');
+  assert.equal(await evaluate('document.querySelectorAll("#messages pre a").length'), 0);
+  assert.equal(await evaluate('document.querySelector("#messages code a").textContent'), 'reports/latest.html');
+  assert.equal(await evaluate('document.querySelectorAll("#messages input[type=checkbox]:disabled").length'), 2);
+  assert.equal(await evaluate('document.querySelector("#messages .thought h3").textContent'), 'Investigation');
+  await evaluate('document.querySelector("#messages").scrollTop = 0; document.querySelector("#toggle-harness").click()');
+  await screenshot('markdown-light');
+  await command('Emulation.setDeviceMetricsOverride', { width:2400, height:1100, deviceScaleFactor:1, mobile:false });
+  await screenshot('conversation-wide');
+  await command('Emulation.setDeviceMetricsOverride', { width:960, height:900, deviceScaleFactor:1, mobile:false });
+  await screenshot('conversation-narrow');
+  await command('Emulation.clearDeviceMetricsOverride');
+
+  await evaluate('document.querySelector("#theme-toggle").click()');
+  await screenshot('markdown-dark');
+  await evaluate('document.querySelector("#theme-toggle").click(); document.querySelector("#toggle-harness").click()');
+  const hostileMarkdown = '<script>window.markdownAttack = true</script>\n\n<img src=x onerror="window.markdownAttack=true">\n\n[Unsafe](javascript:alert(1))\n\n![Tracking](https://example.com/tracker.png)';
+  const hostileResult = await evaluate(`(() => {
+    const node = markdownText(${JSON.stringify(hostileMarkdown)}, 'message-text'); document.querySelector('#messages').append(node);
+    const result = { dangerous:node.querySelectorAll('script, img, iframe, svg, style, [onclick], [onerror], a[href^="javascript:"]').length, text:node.textContent, attacked:!!window.markdownAttack };
+    node.remove(); return result;
+  })()`);
+  assert.equal(hostileResult.dangerous, 0);
+  assert.equal(hostileResult.attacked, false);
+  assert(hostileResult.text.includes('<script>'));
+  await evaluate(`document.querySelector('#messages').append(markdownText('[Report](definitely-missing-markdown-report.html)', 'message-text')); [...document.querySelectorAll('#messages a')].find(link => link.textContent === 'Report').dispatchEvent(new MouseEvent('click', { bubbles:true, cancelable:true, metaKey:true }))`);
+  await waitUntil('!document.querySelector("#notice").hidden && document.querySelector("#notice").textContent.includes("ENOENT")', 'Markdown local links open through desktop');
+  await evaluate('document.querySelector("#dismiss").click()');
+  await evaluate(`renderMessages(${JSON.stringify(groupedPreview)})`);
+  const linkText = 'Read [Jira](https://example.com/issues/42), https://example.com/report. Local `reports/current/latest.html`, `report with spaces.md`, README.md and [file](<report with spaces.md>). [Unsafe](javascript:alert(1)) <img src=x onerror=alert(1)>.';
+  await evaluate(`document.querySelector('#messages .message.assistant').append(linkedText('p', ${JSON.stringify(linkText)}, 'message-text'))`);
+  assert.equal(await evaluate('document.querySelectorAll("#messages a").length'), 6);
+  assert.equal(await evaluate('document.querySelector("#messages a").textContent'), 'Jira');
+  assert.equal(await evaluate('document.querySelectorAll("#messages a")[1].getAttribute("href")'), 'https://example.com/report');
+  assert.equal(await evaluate(`document.querySelectorAll('#messages img, #messages a[href^="javascript:"]').length`), 0);
+  await evaluate(`document.querySelector('#messages .message.assistant').append(linkedText('p', '[Missing](definitely-missing-file.md)', 'message-text'))`);
+  await evaluate(`document.querySelector('#messages .message.assistant a:last-of-type'); [...document.querySelectorAll('#messages a')].find(link => link.textContent === 'Missing').dispatchEvent(new MouseEvent('click', { bubbles:true, cancelable:true, metaKey:true }))`);
+  await waitUntil('!document.querySelector("#notice").hidden && document.querySelector("#notice").textContent.includes("ENOENT")', 'Command-click resolves local link through desktop');
+  await evaluate('document.querySelector("#dismiss").click()');
+  await evaluate('document.querySelector("#toggle-context").click()');
+  assert(await evaluate('document.body.classList.contains("context-collapsed") && getComputedStyle(document.querySelector("#context")).display === "none"'));
+  assert.equal(await evaluate('document.querySelector("#toggle-context").getAttribute("aria-expanded")'), 'false');
+  assert.equal(await evaluate('document.querySelector("#toggle-context").textContent'), 'Session context');
+  assert.equal(await evaluate('document.querySelector(".header-actions").lastElementChild.id'), 'toggle-context');
+  assert.equal(await evaluate('localStorage.getItem("context-collapsed")'), 'true');
+  await evaluate('document.querySelector("#toggle-context").click()');
+  assert.equal(await evaluate('getComputedStyle(document.querySelector("#context")).display'), 'flex');
+  assert.equal(await evaluate('document.querySelector("#toggle-context").textContent'), 'Session context');
+  await evaluate(`(() => {
+    document.activeElement.blur();
+    const range = document.createRange(); range.selectNodeContents(document.querySelector('#messages a'));
+    window.getSelection().removeAllRanges(); window.getSelection().addRange(range);
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles:true }));
+  })()`);
+  if (process.platform === 'darwin') {
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(execFileSync('/usr/bin/pbpaste', { encoding:'utf8' }), 'Jira');
+  }
+  await evaluate(`window.getSelection().removeAllRanges(); document.querySelector('#prompt').focus(); document.querySelector('#prompt').value = 'Keyboard selection'; document.querySelector('#prompt').setSelectionRange(0, 8); document.dispatchEvent(new KeyboardEvent('keyup', { key:'Shift' }))`);
+  if (process.platform === 'darwin') {
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(execFileSync('/usr/bin/pbpaste', { encoding:'utf8' }), 'Keyboard');
+  }
+  await waitUntil('document.querySelector("#copied-toast").matches(":popover-open")', 'copy confirmation visible');
+  assert.equal(await evaluate('document.querySelector("#copied-toast").textContent'), 'Copied');
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  assert.equal(await evaluate('document.querySelector("#copied-toast").matches(":popover-open")'), false);
+  await evaluate('document.querySelector("#prompt").value = ""; window.getSelection().removeAllRanges()');
+  await evaluate('document.querySelector("#toggle-harness").click()');
+  await screenshot('model-options-collapsed');
+  await evaluate('document.querySelector("#toggle-harness").click()');
+  await screenshot('grouped-responses');
+  await evaluate('clearTimeout(pollTimer); stateSignature = ""; poll(selectedSession, selectionVersion)');
+  await screenshot('session');
+  await screenshot('session-light');
+  await waitUntil('!busy && !sending && document.querySelector("#status").textContent === "Ready" && !document.querySelector("#send").disabled', 'idle before remembered approval');
+  const beforeRepeat = inferenceRequests.length;
+  await evaluate('document.querySelector("#prompt").value = "Create marker.txt again"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('document.querySelectorAll("#messages article").length >= 4 && !busy && !sending && document.querySelector("#status").textContent === "Ready" && !document.querySelector("#send").disabled', 'remembered permission completed without another prompt');
+  assert(inferenceRequests.length >= beforeRepeat + 2, 'repeated tool call and result reached provider');
+  assert.equal(await evaluate('document.querySelector("#requests").textContent.includes("Approval required")'), false);
+  await waitUntil('!busy && !sending && document.querySelector("#status").textContent === "Ready" && !document.querySelector("#send").disabled', 'idle before model switch');
+  await evaluate('document.querySelector("#session-model").value = "localtest/alternate"; document.querySelector("#session-model").dispatchEvent(new Event("change"))');
+  await waitUntil('harness.selection.model === "localtest/alternate" && !harnessLoading', 'model saved');
+  await evaluate('document.querySelector("#session-variant").value = "focused"; document.querySelector("#session-variant").dispatchEvent(new Event("change"))');
+  await waitUntil('harness.selection.variant === "focused" && !harnessLoading', 'variant saved');
+  await evaluate('document.querySelector("#session-mode").value = "plan"; document.querySelector("#session-mode").dispatchEvent(new Event("change"))');
+  await waitUntil('harness.selection.agent === "plan" && !harnessLoading', 'Plan saved');
+  await screenshot('planning-controls');
+  await evaluate('document.querySelector("#prompt").value = "PLAN_CHECK: propose a plan, do not write files"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('document.querySelector("#messages").textContent.includes("PLAN_RESPONSE")', 'planning response');
+  const planningRequest = inferenceRequests.find(body => JSON.stringify(body.messages).includes('PLAN_CHECK'));
+  assert.equal(planningRequest.model, 'alternate');
+  assert(!planningRequest.tools.some(tool => ['write', 'edit', 'task'].includes(tool.function.name)));
+  assert(JSON.stringify(planningRequest.messages).includes('Investigate the code'));
+  assert(JSON.stringify(planningRequest.messages).includes('SESSION_EXTRA_CONTEXT_ALPHA'));
+  assert(JSON.stringify(planningRequest.messages).includes('SESSION_EXTRA_CONTEXT_BETA'));
+  assert(await evaluate('document.querySelector("#messages").textContent.includes("Alternate · Local test provider")'));
+
+  await evaluate('document.querySelector("#integrations").click()');
+  await waitUntil('document.querySelector("#mcp-list").textContent.includes("Connected")', 'MCP connection status');
+  const integrations = await evaluate(`window.desk.integrations(${JSON.stringify(created.sessions[0].id)})`);
+  assert.equal(integrations.mcp.find(item => item.name === 'fixture-connected').status, 'connected');
+  assert.equal(integrations.mcp.find(item => item.name === 'fixture-disabled').status, 'disabled');
+  assert.equal(integrations.mcp.find(item => item.name === 'fixture-failed').status, 'failed');
+  assert.equal(integrations.mcp.find(item => item.name === 'fixture-profile-disabled').source, 'Agent profile');
+  assert(integrations.plugins.some(plugin => plugin.name.includes('fixture-plugin')));
+  const v2 = created.sessions[0].harnessVersion.startsWith('2.');
+  assert.equal(integrations.pluginStatusAvailable, v2);
+  if (v2) assert(integrations.plugins.some(plugin => plugin.status === 'active'));
+  assert(!JSON.stringify(integrations).includes('do-not-display'));
+  assert(await evaluate(`document.querySelector("#plugin-list").textContent.includes(${JSON.stringify('Configured')})`));
+  await screenshot('integrations');
+  await evaluate('document.querySelector("#close-integrations").click()');
+  await evaluate('document.querySelector("#new-session").click()');
+  assert.equal(await evaluate('document.querySelector("#session-agent").options.length'), 1);
+  assert.equal(await evaluate('extraContextFiles.length'), 0);
+  await evaluate('document.querySelector("#cancel-session").click()');
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.length, 1);
+  const nameAudit = new Runtime({ profile: created.sessions[0].profile, cwd: created.sessions[0].directory });
+  try { assert.equal((await nameAudit.request(`/session/${created.sessions[0].nativeID}`)).title, 'Nightly investigation 3993'); }
+  finally { await nameAudit.stop(); }
+  await evaluate('document.querySelector("#rename").click(); document.querySelector("#session-name").value = "Persistent investigation"; document.querySelector("#name-form").requestSubmit()');
+  await waitUntil('!document.querySelector("#name-dialog").open && document.querySelector("#title").textContent === "Persistent investigation"', 'session renamed and saved');
+  const renamed = await evaluate('window.desk.workspace()');
+  assert.equal(renamed.sessions[0].id, created.sessions[0].id);
+  assert.equal(renamed.sessions[0].nativeID, created.sessions[0].nativeID);
+  assert.equal(renamed.sessions[0].directory, created.sessions[0].directory);
+  const renameAudit = new Runtime({ profile: created.sessions[0].profile, cwd: created.sessions[0].directory });
+  try { assert.equal((await renameAudit.request(`/session/${created.sessions[0].nativeID}`)).title, 'Persistent investigation'); }
+  finally { await renameAudit.stop(); }
+  await crash();
+  await boot();
+  const recovered = await evaluate('window.desk.workspace()');
+  assert.equal(await evaluate('document.documentElement.dataset.theme'), 'light');
+  assert.equal(await evaluate('document.documentElement.dataset.palette'), 'pink');
+  assert.equal(await evaluate('document.querySelector("#palette-choice").dataset.palette'), 'pink');
+  assert.equal(await evaluate('document.querySelector("#theme-toggle").getAttribute("aria-pressed")'), 'true');
+  await evaluate('document.querySelector("#theme-toggle").click()');
+  assert.equal(await evaluate('getComputedStyle(document.documentElement).colorScheme'), 'dark');
+  assert.equal(recovered.sessions[0].nativeID, created.sessions[0].nativeID);
+  assert.equal(recovered.sessions[0].title, 'Persistent investigation');
+  assert.deepEqual(recovered.sessions[0].extraContext, created.sessions[0].extraContext);
+  assert(Date.parse(recovered.sessions[0].updatedAt) >= Date.parse(created.sessions[0].updatedAt));
+  await evaluate('refresh()');
+  await evaluate(`selectSession(${JSON.stringify(recovered.sessions[0].id)})`);
+  assert.equal(await evaluate('document.querySelector("#status").textContent'), 'Ready');
+  assert(await evaluate('document.querySelector("#messages").textContent.includes("Check complete")'));
+  await screenshot('recovered');
+  assert.equal(await evaluate('document.querySelector("#session-model").value'), 'localtest/alternate');
+  assert.equal(await evaluate('document.querySelector("#session-mode").value'), 'plan');
+  assert.equal(await evaluate('document.querySelector("#session-variant").value'), 'focused');
+  await evaluate('document.querySelector("#session-mode").value = "desk"; document.querySelector("#session-mode").dispatchEvent(new Event("change"))');
+  await waitUntil('harness.selection.agent === "desk" && !harnessLoading', 'Build restored');
+  await evaluate('document.querySelector("#open-commands").click(); document.querySelector("#command-choice").value = "fixture-echo"; document.querySelector("#command-arguments").value = "hello"; document.querySelector("#run-command").click()');
+  await waitUntil('document.querySelector("#messages").textContent.includes("COMMAND_RESPONSE")', 'configured slash command');
+
+  await evaluate('document.querySelector("#new-session").click()');
+  await command('DOM.getDocument').then(async doc => {
+    const input = await command('DOM.querySelector', { nodeId: doc.root.nodeId, selector: '#agent-file' });
+    await command('DOM.setFileInputFiles', { nodeId: input.nodeId, files: [markdown] });
+  });
+  await waitUntil('document.querySelector("#include-context-dialog").open', 'include sibling files choice');
+  await evaluate('document.querySelector("#include-folder").click()');
+  await waitUntil('document.querySelector("#agent-dialog").open', 'included folder preview');
+  assert.equal(await evaluate('contextDirectory'), directory);
+  assert.equal(await evaluate('repositories.length'), 0);
+  await evaluate('document.querySelector("#close-agent").click()');
+  const folder = await evaluate(`window.desk.readContextFolder(${JSON.stringify(contextFolder)})`);
+  await evaluate(`importContextFolder(${JSON.stringify(folder)})`);
+  assert.equal(await evaluate('document.querySelector("#agent-instructions").value'), folder.instructions);
+  await waitUntil('!document.querySelector("#main-instructions-file").disabled', 'main instructions selector');
+  await evaluate('document.querySelector("#main-instructions-file").value = "CLAUDE.md"; document.querySelector("#main-instructions-file").dispatchEvent(new Event("change"))');
+  await waitUntil('document.querySelector("#agent-instructions").value === "# Chosen instructions"', 'chosen instructions loaded');
+  await screenshot('main-instructions-file');
+  await evaluate('document.querySelector("#agent-model").value = "localtest/test"; document.querySelector("#agent-form").requestSubmit()');
+  await waitUntil('document.querySelector("#breadcrumb").textContent === "AGENT-CONTEXT" && !busy && !sending && document.querySelector("#status").textContent === "Ready" && !document.querySelector("#send").disabled', 'context folder session');
+  const withContext = await evaluate('window.desk.workspace()');
+  assert.equal(withContext.sessions[0].directory, contextFolder);
+  assert.match(withContext.sessions[0].title, /^Session [a-f0-9]{8}$/);
+  assert.deepEqual(withContext.sessions[0].profile.repositories, []);
+  assert.deepEqual(withContext.sessions[0].extraContext, []);
+  await evaluate('document.querySelector("#prompt").value = "Read the context note"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('document.querySelector("#messages").textContent.includes("CONTEXT_NOTE_AVAILABLE")', 'supporting context file read');
+  assert.equal((await evaluate('window.desk.workspace()')).sessions[0].title, withContext.sessions[0].title);
+  await screenshot('context-folder');
+  await shutdown();
+  await boot();
+  const restoredContext = await evaluate('window.desk.workspace()');
+  assert.equal(restoredContext.sessions[0].profile.contextDirectory, contextFolder);
+  assert.equal(restoredContext.sessions[0].profile.primaryFile, 'CLAUDE.md');
+  assert.equal(restoredContext.sessions[0].profile.instructions, '# Chosen instructions');
+  await evaluate(`openAgent(workspace.profiles.find(p => p.id === ${JSON.stringify(restoredContext.sessions[0].profile.id)}))`);
+  await waitUntil('document.querySelector("#main-instructions-file").value === "CLAUDE.md"', 'restored main file choice');
+  await evaluate('document.querySelector("#close-agent").click()');
+  await evaluate('refresh()');
+  await evaluate(`selectSession(${JSON.stringify(restoredContext.sessions[0].id)})`);
+  assert(await evaluate('document.querySelector("#messages").textContent.includes("CONTEXT_NOTE_AVAILABLE")'));
+  await waitUntil('!busy && !sending && document.querySelector("#status").textContent === "Ready" && !document.querySelector("#send").disabled', 'idle before fork');
+  // Date order and drag order use separate preferences for both lists.
+  const displayedIDs = kind => evaluate(`[...document.querySelectorAll('#${kind} > div')].map(row => row.dataset.${kind === 'agents' ? 'agentId' : 'sessionId'})`);
+  const sidebarSnapshot = await evaluate('window.desk.workspace()');
+  for (const kind of ['agents','sessions']) {
+    const items = kind === 'agents' ? sidebarSnapshot.profiles : sidebarSnapshot.sessions.filter(item => !item.archived);
+    for (const direction of ['created-desc','created-asc']) {
+      await evaluate(`window.desk.setSidebarOrder(${JSON.stringify(kind)},{mode:${JSON.stringify(direction)}}).then(refresh)`);
+      assert.deepEqual(await displayedIDs(kind), [...items].sort((a,b) => (direction === 'created-asc' ? 1 : -1) * (Date.parse(a.createdAt)-Date.parse(b.createdAt))).map(item => item.id));
+    }
+    await evaluate(`document.querySelector('#sort-${kind}').click()`);
+    await waitUntil(`!document.querySelector('#sort-${kind}').disabled && sidebarPreference(${JSON.stringify(kind)}).mode === 'created-desc'`, 'date sort button toggles direction');
+    const before = await displayedIDs(kind);
+    assert(before.length >= 2);
+    await evaluate(`(() => {
+      const rows = [...document.querySelectorAll('#${kind} > div')];
+      const dataTransfer = new DataTransfer();
+      rows[0].dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer}));
+      const target = rows.at(-1), rect = target.getBoundingClientRect();
+      target.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer,clientY:rect.bottom-1}));
+      target.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer,clientY:rect.bottom-1}));
+    })()`);
+    await waitUntil(`sidebarPreference(${JSON.stringify(kind)}).mode === 'manual' && document.querySelector('#${kind} > div').dataset.${kind === 'agents' ? 'agentId' : 'sessionId'} === ${JSON.stringify(before[1])}`, 'drag switches to manual order');
+    assert.deepEqual(await displayedIDs(kind), [...before.slice(1),before[0]]);
+  }
+  const savedSidebarOrder = (await evaluate('window.desk.workspace()')).settings.sidebar;
+  await screenshot('sidebar-manual-order');
+  const scrollSessionA = created.sessions[0].id;
+  const scrollSessionB = restoredContext.sessions[0].id;
+  assert.notEqual(scrollSessionA,scrollSessionB);
+  await evaluate(`forgetSessionView(${JSON.stringify(scrollSessionA)}); selectSession(${JSON.stringify(scrollSessionA)})`);
+  assert.equal(await evaluate('getComputedStyle(document.querySelector("#messages")).scrollBehavior'),'auto');
+  assert(await evaluate('(() => {const node=document.querySelector("#messages");return node.scrollHeight-node.clientHeight-node.scrollTop <= 2;})()'), 'a session without a saved position opens directly at the newest messages');
+  await evaluate(`document.querySelector('#messages .tool').open = true; document.querySelector('#messages').scrollTop = 350`);
+  const rememberedView = await evaluate('captureSessionView()');
+  assert(!rememberedView.atBottom);
+  assert(rememberedView.top > 0);
+  assert(rememberedView.expanded.length > 0);
+  await evaluate(`selectSession(${JSON.stringify(scrollSessionB)})`);
+  assert.equal((await evaluate(`readSessionView(${JSON.stringify(scrollSessionA)})`)).anchor, rememberedView.anchor);
+  await evaluate(`selectSession(${JSON.stringify(scrollSessionA)})`);
+  let returnedView = await evaluate('captureSessionView()');
+  assert.equal(returnedView.anchor,rememberedView.anchor);
+  assert(Math.abs(returnedView.offset-rememberedView.offset) <= 2, 'switching back restores the reading anchor immediately');
+  assert(await evaluate('document.querySelector("#messages .tool").open'), 'expanded command is restored with its session');
+  await sleep(250);
+  returnedView = await evaluate('captureSessionView()');
+  assert(Math.abs(returnedView.top-rememberedView.top) <= 2, 'the restored view does not animate through the history');
+  await evaluate('loadHarness().then(() => poll(selectedSession,selectionVersion))');
+  returnedView = await evaluate('captureSessionView()');
+  assert.equal(returnedView.anchor,rememberedView.anchor);
+  assert(Math.abs(returnedView.offset-rememberedView.offset) <= 2, 'refreshing controls and messages does not jump to the bottom');
+  await screenshot('remembered-session-scroll');
+  await evaluate(`selectSession(${JSON.stringify(scrollSessionB)})`);
+  await shutdown(); await boot(); await evaluate('refresh()');
+  await evaluate(`selectSession(${JSON.stringify(scrollSessionA)})`);
+  returnedView = await evaluate('captureSessionView()');
+  assert.equal(returnedView.anchor,rememberedView.anchor);
+  assert(Math.abs(returnedView.offset-rememberedView.offset) <= 2, 'reading position survives restarting the app');
+  assert(await evaluate('document.querySelector("#messages .tool").open'));
+  await evaluate(`selectSession(${JSON.stringify(scrollSessionB)})`);
+  const beforeFork = await evaluate('window.desk.workspace()');
+  const sourceSession = beforeFork.sessions[0];
+  const sourceBeforeFork = await evaluate(`window.desk.sessionState(${JSON.stringify(sourceSession.id)})`);
+  assert.equal(await evaluate('document.querySelectorAll("#sessions .session-delete").length'), 0);
+  assert.equal(await evaluate('document.querySelectorAll("#sessions .session-menu-toggle").length'), beforeFork.sessions.filter(session => !session.archived).length);
+  await evaluate(`document.querySelector('.session-row[data-session-id="${sourceSession.id}"] .session-menu-toggle').click()`);
+  await waitUntil('document.querySelector("#session-context-menu").matches(":popover-open")', 'session menu opened from three dots');
+  assert(await evaluate('document.querySelector("#session-context-fork svg") !== null'));
+  assert(await evaluate('document.querySelector("#session-context-delete").textContent.includes("Delete")'));
+  await screenshot('session-options-menu');
+  await command('Input.dispatchKeyEvent', {type:'keyDown',key:'ArrowDown',code:'ArrowDown'});
+  assert.equal(await evaluate('document.activeElement.id'), 'session-context-delete');
+  await command('Input.dispatchKeyEvent', {type:'keyDown',key:'Escape',code:'Escape'});
+  assert(!await evaluate('document.querySelector("#session-context-menu").matches(":popover-open")'));
+  assert(await evaluate('document.activeElement.classList.contains("session-menu-toggle")'));
+  await evaluate(`document.querySelector('.session-row[data-session-id="${sourceSession.id}"] .session-menu-toggle').click(); document.querySelector('#session-context-delete').click()`);
+  assert(await evaluate(`document.querySelector('#delete-title').textContent.includes(${JSON.stringify(sourceSession.title)})`));
+  await evaluate('document.querySelector("#cancel-delete").click()');
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.length, beforeFork.sessions.length, 'cancel leaves all sessions intact');
+  await evaluate(`document.querySelector('.session-row[data-session-id="${sourceSession.id}"] .session-menu-toggle').click(); document.querySelector('#session-context-fork').click()`);
+  assert(await evaluate('document.querySelector("#fork-dialog").open'));
+  assert.equal(await evaluate('document.querySelector("#fork-name").value'), `${sourceSession.title} (fork)`);
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.length, beforeFork.sessions.length, 'opening the name prompt does not create a fork');
+  await screenshot('fork-name-dialog');
+  await evaluate('document.querySelector("#cancel-fork").click()');
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.length, beforeFork.sessions.length, 'cancel creates nothing');
+  await assert.rejects(evaluate(`window.desk.harnessAction(${JSON.stringify(sourceSession.id)}, 'fork', ${JSON.stringify('a'.repeat(121))})`), /120 characters/);
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.length, beforeFork.sessions.length, 'invalid names create nothing');
+  await evaluate('document.querySelector("#fork-session").click()');
+  assert.equal(await evaluate('document.querySelector("#fork-name").value'), `${sourceSession.title} (fork)`);
+  await evaluate('document.querySelector("#fork-name").value = ""; document.querySelector("#fork-form").requestSubmit()');
+  assert(await evaluate('document.querySelector("#fork-dialog").open'));
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.length, beforeFork.sessions.length);
+  const chosenForkTitle = 'Alternate investigation branch';
+  await evaluate(`document.querySelector('#fork-name').value = ${JSON.stringify(chosenForkTitle)}; document.querySelector('#fork-form').requestSubmit()`);
+  await waitUntil(`!document.querySelector('#fork-dialog').open && document.querySelector('#title').textContent === ${JSON.stringify(chosenForkTitle)} && !sending && !harnessLoading`, 'named fork opened');
+  const afterFork = await evaluate('window.desk.workspace()');
+  const forkSession = afterFork.sessions[0];
+  assert.equal(forkSession.title, chosenForkTitle);
+  assert.equal(afterFork.sessions.length, beforeFork.sessions.length + 1);
+  assert.notEqual(forkSession.nativeID, sourceSession.nativeID);
+  assert.deepEqual(forkSession.profile, sourceSession.profile);
+  assert.deepEqual(forkSession.controls, sourceSession.controls);
+  assert.deepEqual(forkSession.extraContext, sourceSession.extraContext);
+  assert.equal(forkSession.directory, sourceSession.directory, 'repositories remain shared');
+  const transcript = state => state.messages.map(message => [message.info.role, message.parts.filter(part => part.type === 'text').map(part => part.text)]);
+  const forkInitial = await evaluate(`window.desk.sessionState(${JSON.stringify(forkSession.id)})`);
+  assert.deepEqual(transcript(forkInitial), transcript(sourceBeforeFork), 'fork begins with the same conversation');
+  await evaluate('document.querySelector("#prompt").value = "FORK_ONLY_CONTEXT_OMEGA"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('!busy && !sending && document.querySelector("#messages").textContent.includes("FORK_ONLY_CONTEXT_OMEGA")', 'fork accepts its own new messages');
+  const originalAfterForkMessage = await evaluate(`window.desk.sessionState(${JSON.stringify(sourceSession.id)})`);
+  assert.deepEqual(transcript(originalAfterForkMessage), transcript(sourceBeforeFork), 'new fork messages do not modify the source history');
+  await evaluate(`selectSession(${JSON.stringify(sourceSession.id)})`);
+  await evaluate('document.querySelector("#prompt").value = "ORIGINAL_ONLY_CONTEXT_SIGMA"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('!busy && !sending && document.querySelector("#messages").textContent.includes("ORIGINAL_ONLY_CONTEXT_SIGMA")', 'original continues independently');
+  assert(!JSON.stringify(await evaluate(`window.desk.sessionState(${JSON.stringify(forkSession.id)})`)).includes('ORIGINAL_ONLY_CONTEXT_SIGMA'));
+  await evaluate(`selectSession(${JSON.stringify(forkSession.id)})`);
+  await evaluate('document.querySelector("#search").value = "agent-context"; document.querySelector("#search").dispatchEvent(new Event("input"))');
+  const visibleContext = await displayedIDs('sessions');
+  assert.equal(visibleContext.length,2);
+  const allBeforeFilteredMove = await evaluate("orderedSidebarItems('sessions').map(item=>item.id)");
+  const hiddenContext = allBeforeFilteredMove.filter(id=>!visibleContext.includes(id));
+  await evaluate(`moveSidebarItem('sessions',${JSON.stringify(visibleContext[1])},${JSON.stringify(visibleContext[0])},false)`);
+  assert.deepEqual(await displayedIDs('sessions'),[visibleContext[1],visibleContext[0]]);
+  const allAfterFilteredMove = await evaluate("orderedSidebarItems('sessions').map(item=>item.id)");
+  assert.deepEqual(allAfterFilteredMove.filter(id=>hiddenContext.includes(id)),hiddenContext);
+  assert.equal(allAfterFilteredMove.length,allBeforeFilteredMove.length);
+  await evaluate('document.querySelector("#search").value = ""; document.querySelector("#search").dispatchEvent(new Event("input"))');
+  const finalSidebarOrder = (await evaluate('window.desk.workspace()')).settings.sidebar;
+  const beforeCompact = inferenceRequests.length;
+  const beforeCompactCount = (await evaluate(`window.desk.sessionState(${JSON.stringify(forkSession.id)})`)).messages.length;
+  await evaluate('document.querySelector("#compact-session").click()');
+  await waitUntil(`window.desk.sessionState(${JSON.stringify(forkSession.id)}).then(state => state.messages.length > ${beforeCompactCount} && state.status.type === 'idle' && !['working','waiting'].includes(state.activity))`, 'native compaction settled');
+  await evaluate('poll(selectedSession, selectionVersion)');
+  await waitUntil('!busy && !sending', 'context compaction');
+  assert(inferenceRequests.length > beforeCompact);
+  assert(!await evaluate('!document.querySelector("#notice").hidden'));
+  await evaluate(`workspace.configSources.push({path:${JSON.stringify(customConfig)},label:'EnMaaS test configuration'}); document.querySelector("#global-config").click(); document.querySelector("#configuration-source").value = ${JSON.stringify(customConfig)}; document.querySelector("#apply-configuration").click()`);
+  await waitUntil(`!document.querySelector("#configuration-dialog").open && !harnessLoading && harness.configuration.file === ${JSON.stringify(customConfig)}`, 'global custom configuration');
+  assert.equal(await evaluate('document.querySelector("#session-model").value'), 'enmaas/rits/zai-org/glm-5-3');
+  assert(await evaluate('document.querySelector("#session-model").selectedOptions[0].textContent.includes("EnMaaS")'));
+  await evaluate('document.querySelector("#prompt").value = "Check the configured provider"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('document.querySelector("#messages").textContent.includes("GLM 5.3 · EnMaaS")', 'actual EnMaaS reply label');
+  assert(inferenceRequests.some(request => request.model === 'rits/zai-org/glm-5-3'));
+  await waitUntil('!busy && !sending && document.querySelector("#status").textContent === "Ready" && !document.querySelector("#send").disabled', 'idle custom provider');
+  const override = await evaluate(`window.desk.saveProfile(${JSON.stringify({name:'Agent config override',instructions:'Explain the code.',repositories:[],mcp:'{}',configFile:agentConfigFile})})`);
+  await evaluate(`selectedProfile = ${JSON.stringify(override.id)}; refresh()`);
+  await evaluate('createSession()');
+  assert.equal(await evaluate('harness.configuration.source'), 'Agent override');
+  assert.equal(await evaluate('harness.selection.model'), 'custom/vendor/model');
+  await evaluate(`workspace.configSources.push({path:${JSON.stringify(customConfig)},label:'EnMaaS test configuration'}); document.querySelector("#session-config").click(); document.querySelector("#configuration-source").value = ${JSON.stringify(customConfig)}; document.querySelector("#apply-configuration").click()`);
+  await waitUntil('!document.querySelector("#configuration-dialog").open && !harnessLoading && harness.configuration.source === "Session override"', 'session custom override');
+  assert.equal(await evaluate('harness.selection.model'), 'enmaas/rits/zai-org/glm-5-3');
+  await evaluate('document.querySelector("#session-config").click(); document.querySelector("#configuration-source").value = "__inherit__"; document.querySelector("#apply-configuration").click()');
+  await waitUntil('!document.querySelector("#configuration-dialog").open && !harnessLoading && harness.configuration.source === "Agent override"', 'inherit agent configuration');
+  assert.equal(await evaluate('harness.selection.model'), 'custom/vendor/model');
+  const savedSettings = await evaluate('window.desk.workspace()');
+  assert.equal(savedSettings.settings.configFile, customConfig);
+  assert(!JSON.stringify(savedSettings).includes('private-test-key'));
+  await screenshot('custom-configurations');
+  await shutdown();
+  await boot();
+  const restoredSettings = await evaluate('window.desk.workspace()');
+  assert.deepEqual(restoredSettings.settings.sidebar, finalSidebarOrder);
+  assert.equal(restoredSettings.settings.configFile, customConfig);
+  assert.equal(restoredSettings.sessions[0].profile.configFile, agentConfigFile);
+  await evaluate('refresh()');
+  await evaluate(`selectSession(${JSON.stringify(restoredSettings.sessions[0].id)})`);
+  assert.equal(await evaluate('harness.configuration.source'), 'Agent override');
+  assert.equal(await evaluate('harness.selection.model'), 'custom/vendor/model');
+  const originalSelected = await evaluate('selectedSession');
+  await evaluate('document.querySelector("#new-session").click()');
+  await evaluate(`document.querySelector("#session-agent").value = ${JSON.stringify(created.profiles[0].id)}; document.querySelector("#new-session-name").value = "Automatic background session"; document.querySelector("#new-session-auto-approve").checked = true; document.querySelector("#session-form").requestSubmit()`);
+  await waitUntil('document.querySelector("#title").textContent === "Automatic background session" && !document.querySelector("#send").disabled', 'auto approval session created');
+  const automatic = (await evaluate('window.desk.workspace()')).sessions.find(session => session.title === 'Automatic background session');
+  assert.equal(automatic.autoApprove, true);
+  assert(await evaluate('document.querySelector("#session-auto-approve").checked'));
+  await evaluate(`selectSession(${JSON.stringify(originalSelected)})`);
+  await evaluate(`window.desk.sendMessage(${JSON.stringify(automatic.id)}, "Create marker.txt BACKGROUND_DELAY")`);
+  await waitUntil(`document.querySelector('.session-row[data-session-id="${automatic.id}"] .session-state').dataset.state === 'working'`, 'background spinner');
+  await screenshot('background-working');
+  assert.equal(await evaluate('selectedSession'), originalSelected);
+  await waitUntil(`document.querySelector('.session-row[data-session-id="${automatic.id}"] .session-state').dataset.state === 'done'`, 'automatic tool approval completed in background');
+  assert.equal(await readFile(marker, 'utf8'), 'persisted');
+
+  const manual = await evaluate(`window.desk.createSession(${JSON.stringify(created.profiles[0].id)}, [], 'Enable auto approval while waiting')`);
+  await evaluate('refresh()');
+  await evaluate(`window.desk.sendMessage(${JSON.stringify(manual.id)}, 'MANUAL_AUTO_TOGGLE')`);
+  await waitUntil(`document.querySelector('.session-row[data-session-id="${manual.id}"] .session-state').dataset.state === 'waiting'`, 'background user intervention warning');
+  await evaluate(`selectSession(${JSON.stringify(manual.id)})`);
+  assert(await evaluate('document.querySelector("#requests").textContent.includes("Approval required")'));
+  await evaluate('document.querySelector("#session-auto-approve").checked = true; document.querySelector("#session-auto-approve").dispatchEvent(new Event("change"))');
+  await waitUntil(`document.querySelector('.session-row[data-session-id="${manual.id}"] .session-state').dataset.state === 'done' && !document.querySelector('#session-auto-approve').disabled`, 'enabling auto approvals resolves pending request');
+  assert(!await evaluate('document.querySelector("#requests").textContent.includes("Approval required")'));
+  const savedModes = JSON.parse(await readFile(path.join(initial.dataDirectory, 'workspace.json'), 'utf8'));
+  assert.equal(savedModes.sessions.find(session => session.id === manual.id).autoApprove, true);
+  await waitUntil('!document.querySelector("#session-mode").disabled', 'idle after automatic shell');
+  await evaluate('document.querySelector("#session-mode").value = "plan"; document.querySelector("#session-mode").dispatchEvent(new Event("change"))');
+  await waitUntil('harness.selection.agent === "plan" && !harnessLoading', 'Plan with auto approvals');
+  const beforeAutoPlan = inferenceRequests.length;
+  await evaluate('document.querySelector("#prompt").value = "PLAN_CHECK automatic session"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('document.querySelector("#messages").textContent.includes("PLAN_RESPONSE")', 'automatic session respects Plan');
+  const autoPlan = inferenceRequests.slice(beforeAutoPlan).find(body => JSON.stringify(body.messages).includes('PLAN_CHECK'));
+  assert(!autoPlan.tools.some(tool => ['write', 'edit', 'task'].includes(tool.function.name)));
+  await evaluate('document.querySelector("#session-auto-approve").checked = false; document.querySelector("#session-auto-approve").dispatchEvent(new Event("change"))');
+  await waitUntil('!document.querySelector("#session-auto-approve").disabled', 'automatic mode disabled');
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.find(session => session.id === manual.id).autoApprove, false);
+
+  const failed = await evaluate(`window.desk.createSession(${JSON.stringify(created.profiles[0].id)}, [], 'Background error session')`);
+  await evaluate('refresh()');
+  await evaluate(`selectSession(${JSON.stringify(originalSelected)})`);
+  await evaluate(`window.desk.sendMessage(${JSON.stringify(failed.id)}, 'SIMULATED_MODEL_ERROR')`);
+  await waitUntil(`document.querySelector('.session-row[data-session-id="${failed.id}"] .session-state').dataset.state === 'error'`, 'background provider error');
+  await screenshot('session-status-markers');
+  assert.equal(await evaluate('selectedSession'), originalSelected);
+  const longAgent = await evaluate('window.desk.saveProfile({ name: "Agent with a very long name that must fit inside the sidebar without scrolling", instructions: "Read only.", mcp: "{}" })');
+  await evaluate('refresh()');
+  assert.equal(await evaluate('document.querySelectorAll("#agents .icon").length'), 0);
+  assert(await evaluate('document.querySelector("#agents").scrollWidth <= document.querySelector("#agents").clientWidth'));
+  await openAgentContext(longAgent.id);
+  await screenshot('agent-context-menu');
+  assert.equal(await evaluate('document.activeElement.id'), 'agent-context-edit');
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown' });
+  assert.equal(await evaluate('document.activeElement.id'), 'agent-context-delete');
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+  assert.equal(await evaluate('document.querySelector("#agent-context-menu").matches(":popover-open")'), false);
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'F10', code: 'F10', modifiers: 8 });
+  assert(await evaluate('document.querySelector("#agent-context-menu").matches(":popover-open")'));
+  await evaluate('document.querySelector("#agent-context-edit").click()');
+  assert.equal(await evaluate('document.querySelector("#agent-name").value'), longAgent.name);
+  await evaluate('document.querySelector("#close-agent").click()');
+  const deletionState = await evaluate('window.desk.workspace()');
+  const originalAgent = deletionState.profiles.find(profile => profile.id === created.profiles[0].id);
+  await openAgentContext(originalAgent.id);
+  await evaluate('document.querySelector("#agent-context-delete").click()');
+  assert(await evaluate('document.querySelector("#delete-dialog").open'));
+  await evaluate('document.querySelector("#cancel-delete").click()');
+  assert.equal((await evaluate('window.desk.workspace()')).profiles.length, deletionState.profiles.length);
+  await evaluate(`openAgent(${JSON.stringify(originalAgent)}); document.querySelector("#delete-agent").click()`);
+  await screenshot('delete-agent-confirmation');
+  await evaluate('document.querySelector("#confirm-delete").click()');
+  await waitUntil('!document.querySelector("#delete-dialog").open', 'agent deleted');
+  const withoutAgent = await evaluate('window.desk.workspace()');
+  assert(!withoutAgent.profiles.some(profile => profile.id === originalAgent.id));
+  assert(withoutAgent.sessions.some(session => session.profile.id === originalAgent.id));
+  assert.equal(await readFile(markdown, 'utf8'), instructions);
+  await assert.rejects(readFile(path.join(initial.dataDirectory, 'agents', `${originalAgent.id}.md`)), { code: 'ENOENT' });
+  for (const profile of withoutAgent.profiles) {
+    await openAgentContext(profile.id);
+    await evaluate('document.querySelector("#agent-context-delete").click(); document.querySelector("#confirm-delete").click()');
+    await waitUntil('!document.querySelector("#delete-dialog").open', 'sidebar agent deleted');
+  }
+  const emptyAgents = await evaluate('window.desk.workspace()');
+  assert.equal(emptyAgents.profiles.length, 0);
+  assert.equal(emptyAgents.sessions.length, withoutAgent.sessions.length);
+  assert.equal(await evaluate('document.querySelectorAll("#agents .agent-row").length'), 0);
+  assert.equal(await evaluate('selectedProfile'), null);
+  await screenshot('empty-agent-list');
+  await evaluate('document.querySelector("#new-session").click()');
+  assert(await evaluate('document.querySelector("#start-session").disabled'));
+  await evaluate('document.querySelector("#session-dialog").close()');
+  const selectedLeafID = await evaluate('selectedSession');
+  const leaf = withoutAgent.sessions.find(session => session.id === selectedLeafID);
+  await evaluate('document.querySelector("#delete-session").click(); document.querySelector("#cancel-delete").click()');
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.length, withoutAgent.sessions.length);
+  await evaluate('document.querySelector("#delete-session").click(); document.querySelector("#confirm-delete").click()');
+  await waitUntil('!document.querySelector("#delete-dialog").open', 'selected leaf deleted');
+  assert(!(await evaluate('window.desk.workspace()')).sessions.some(session => session.id === leaf.id));
+  const audit = new Runtime({ profile: leaf.profile, cwd: leaf.directory });
+  try { await assert.rejects(audit.request(`/session/${leaf.nativeID}`), error => error.status === 404); }
+  finally { await audit.stop(); }
+  const parent = beforeFork.sessions[0];
+  const forked = afterFork.sessions[0];
+  await evaluate(`selectSession(${JSON.stringify(parent.id)})`);
+  await evaluate('document.querySelector("#delete-session").click(); document.querySelector("#confirm-delete").click()');
+  await waitUntil('!document.querySelector("#delete-dialog").open', 'parent deleted');
+  const afterParentDelete = await evaluate('window.desk.workspace()');
+  assert(!afterParentDelete.sessions.some(session => session.id === parent.id));
+  assert(afterParentDelete.sessions.some(session => session.id === forked.id));
+  const forkAudit = new Runtime({ profile: forked.profile, cwd: forked.directory });
+  try { assert.equal((await forkAudit.request(`/session/${forked.nativeID}`)).id, forked.nativeID); }
+  finally { await forkAudit.stop(); }
+  await evaluate(`openDelete('session', ${JSON.stringify(forked.id)}); document.querySelector("#confirm-delete").click()`);
+  await waitUntil('!document.querySelector("#delete-dialog").open', 'independent fork deleted');
+  for (const remaining of (await evaluate('window.desk.workspace()')).sessions) {
+    await evaluate(`openDelete('session', ${JSON.stringify(remaining.id)}); document.querySelector("#confirm-delete").click()`);
+    await waitUntil('!document.querySelector("#delete-dialog").open', 'remaining session deleted');
+  }
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.length, 0);
+  assert(await evaluate('!document.querySelector("#welcome").hidden'));
+  assert.equal(await readFile(path.join(contextFolder, 'notes.txt'), 'utf8'), 'CONTEXT_NOTE_AVAILABLE');
+  assert.equal(await readFile(marker, 'utf8'), 'persisted');
+  await shutdown();
+  await boot();
+  const afterDeletionRestart = await evaluate('window.desk.workspace()');
+  assert.equal(afterDeletionRestart.sessions.length, 0);
+  assert.equal(afterDeletionRestart.profiles.length, 0);
+  await evaluate('refresh()');
+  assert.equal(await evaluate('document.querySelectorAll("#agents .agent-row").length'), 0);
+  assert(!afterDeletionRestart.profiles.some(profile => profile.id === originalAgent.id));
+  assert.deepEqual(errors, []);
+  console.log(`PASS: Auto approvals, pending approval toggling, Plan denies, background status markers, named sessions and abrupt-close recovery passed; agent/session deletion, context attachments and existing harness flows also passed. Local test provider; no paid inference.\nScreenshots: ${directory}`);
+  }
+} catch (error) {
+  try {
+    console.log('Desktop failure:', await evaluate('JSON.stringify({dialogs:[...document.querySelectorAll("dialog")].map(d=>({id:d.id,open:d.open})),sessionError:document.querySelector("#session-error").textContent,formError:document.querySelector("#form-error").textContent,notice:document.querySelector("#notice").textContent,title:document.querySelector("#title").textContent,sending,harnessLoading})'));
+    await screenshot('failure');
+    console.log(`Failure screenshot: ${directory}/failure.png`);
+  } catch {}
+  throw error;
+} finally { await shutdown(); await new Promise(resolve => provider.close(resolve)); }

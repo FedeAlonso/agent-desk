@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Agent Desk</title>
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <svg class="logo-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><symbol id="orbit-mark" viewBox="0 0 12 12"><path fill="currentColor" d="M4 0h4v1H4zM3 1h6v1H3zM2 2h8v1H2zM2 3h2v1H2zM8 3h2v1H8zM2 4h2v1H2zM8 4h2v1H8zM2 5h8v1H2zM3 6h6v1H3zM4 7h4v1H4zM3 8h6v1H3zM2 9h1v1H2zM4 9h4v1H4zM9 9h1v1H9zM4 10h1v1H4zM7 10h1v1H7zM3 11h2v1H3zM7 11h2v1H7z"/></symbol></defs></svg>
+  <aside class="sidebar">
+    <div class="brand"><span class="logo" aria-label="Orbit, Agent Desk logo"><svg viewBox="0 0 12 12" aria-hidden="true"><use href="#orbit-mark"/></svg></span><div>Agent <b>Desk</b><small>LOCAL AGENT WORKSPACE</small></div><span class="version">α</span></div>
+    <button id="new-session" class="primary new-session">＋ New session <kbd>⌘ N</kbd></button>
+    <div class="section-label">AGENTS <button id="sort-agents" type="button" class="quiet sort-date">Creation Date ↑</button><button id="new-agent" class="icon" aria-label="Create agent">＋</button></div>
+    <div id="agents" class="agents"></div>
+    <div class="section-label sessions-label">SESSIONS <button id="sort-sessions" type="button" class="quiet sort-date">Creation Date ↓</button><span id="session-count"></span></div>
+    <input id="search" type="search" placeholder="Search conversations…" aria-label="Search sessions">
+    <label class="archive-toggle"><input id="show-archived" type="checkbox"> Show archived</label>
+    <nav id="sessions" aria-label="Sessions"></nav>
+    <div class="theme-setting" role="group" aria-label="Appearance"><span>Theme</span><button id="palette-choice" class="quiet" type="button" popovertarget="palette-menu" aria-label="Color palette" title="Color palette"><span class="palette-dot" aria-hidden="true"></span><span class="palette-chevron" aria-hidden="true"></span></button><button id="theme-toggle" class="quiet" type="button" aria-label="Switch to light theme" title="Switch to light theme" aria-pressed="false"><span class="theme-light" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></span><span class="theme-dark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20.8 13.4A9 9 0 0 1 10.6 3.2a9 9 0 1 0 10.2 10.2Z"/></svg></span></button></div>
+    <button id="global-config" class="quiet">Global OpenCode config</button>
+    <div class="sidebar-footer"><span class="dot"></span> Local storage <button id="storage" class="icon" aria-label="Show data location">ⓘ</button><button id="keep-awake" type="button" class="quiet" aria-label="Keep awake: off" aria-pressed="false" aria-describedby="keep-awake-tooltip"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 8h12v8a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V8Zm12 1h2a3 3 0 0 1 0 6h-2M7 2v3m4-3v3m4-3v3"/></svg><span>Off</span><i aria-hidden="true"></i><span id="keep-awake-tooltip" role="tooltip">Keeps your computer and screen awake while Agent Desk is open. Manual locks and forced sleep still apply.</span></button></div>
+  </aside>
+  <main>
+    <header><div><div class="eyebrow" id="breadcrumb">YOUR WORKSPACE</div><h1 id="title">A home for your agents.</h1></div><div class="header-actions"><span id="status" class="badge">OpenCode</span><button id="integrations" class="quiet" disabled title="Open a session to inspect its integrations">MCPs &amp; plugins</button><button id="rename" class="quiet" hidden>Rename</button><button id="archive" class="quiet" hidden>Archive</button><button id="delete-session" class="quiet danger" hidden>Delete</button><button id="toggle-context" class="quiet" aria-controls="context" aria-expanded="true" aria-label="Hide context" title="Hide context"><span>Session context</span><span class="context-chevron" aria-hidden="true"></span></button></div></header>
+    <div id="notice" role="alert" hidden><span></span><button id="dismiss" class="icon" aria-label="Dismiss notification">×</button></div>
+    <section id="welcome" class="welcome">
+      <div class="welcome-icon" aria-hidden="true"><svg viewBox="0 0 12 12"><use href="#orbit-mark"/></svg></div>
+      <div class="eyebrow">YOUR CONTEXT. YOUR REPOSITORIES.</div>
+      <h2>Pick up where you left off.</h2>
+      <p>Give each agent its instructions and start a conversation.<br>Sessions are saved so you can come back anytime.</p>
+      <button id="welcome-create" class="primary">Create my first agent <span>↗</span></button>
+      <div class="features"><div><span>01</span><b>Define your agent</b><p>One Markdown file for how it works.</p></div><div><span>02</span><b>Connect your repos</b><p>Multiple directories, one conversation.</p></div><div><span>03</span><b>Come back anytime</b><p>Your history and settings, saved.</p></div></div>
+    </section>
+    <div id="conversation" hidden><div class="file-drop-overlay" aria-hidden="true">Drop files to insert their paths</div><section id="messages" aria-label="Conversation" aria-live="polite"></section><section id="requests" aria-label="Agent requests"></section><div class="harness-toggle-bar"><button id="toggle-harness" class="quiet" aria-controls="harness-controls" aria-expanded="true" aria-label="Hide agent options" title="Hide agent options"><span>Agent options</span><span class="model-chevron" aria-hidden="true"></span></button></div><div id="harness-controls" class="harness-controls">
+      <label>Mode<select id="session-mode" aria-label="Session mode" disabled></select></label>
+      <label class="model-control">Model<select id="session-model" aria-label="Session model" disabled></select></label>
+      <label>Variant<select id="session-variant" aria-label="Model variant" disabled></select></label>
+      <button id="session-config" class="quiet" disabled>Config…</button>
+      <button id="refresh-harness" class="quiet" title="Refresh configured models, modes and commands">↻</button>
+      <button id="open-commands" class="quiet" disabled>Commands /</button>
+      <button id="fork-session" class="quiet" disabled>Fork</button>
+      <button id="compact-session" class="quiet" disabled title="Summarize the conversation with the selected model; uses model inference">Compact</button>
+      <label class="approval-mode" title="Automatically approve tool permission requests in this session. Explicit blocks still apply."><input id="session-auto-approve" type="checkbox"> Auto-approve actions (God mode)</label>
+      <p id="harness-note" class="muted">Loading OpenCode controls…</p>
+    </div><form id="composer"><input id="file-path-picker" type="file" multiple hidden><div class="prompt-editor"><div id="prompt-link-viewport" aria-hidden="true"><div id="prompt-highlights"></div></div><textarea id="prompt" rows="3" placeholder="What are we working on?" aria-label="Message" required></textarea></div><div class="composer-bottom"><button id="add-file-paths" type="button" class="quiet" title="Insert local file paths">＋ Files</button><span>Enter to send · Shift + Enter for a new line · Esc twice to stop and use queued messages</span><button type="button" id="stop" class="quiet" title="Stop current turn and use queued messages (Esc, Esc)" hidden>■ Stop</button><button id="send" class="primary" type="submit">Send ↑</button></div></form><p class="persistence-note">Conversations are saved automatically. Running operations are interrupted.</p></div>
+  </main>
+  <aside id="context" class="context"><div class="section-label">SESSION CONTEXT</div><div id="context-content"><p class="muted">Select a conversation to see its agent and repositories.</p></div><div class="context-bottom"><span class="dot"></span> Powered by OpenCode</div></aside>
+  <dialog id="integrations-dialog" aria-labelledby="integrations-title">
+    <div class="dialog-header"><div><div class="eyebrow">SESSION INTEGRATIONS</div><h2 id="integrations-title">MCPs &amp; plugins</h2></div><button id="close-integrations" class="icon" aria-label="Close">×</button></div>
+    <p class="muted">Effective configuration for the selected session, including inherited OpenCode settings. Automatically refreshed every 5 seconds.</p>
+    <p id="integrations-error" role="alert" hidden></p>
+    <h3 id="mcp-heading">MCP servers</h3><div id="mcp-list"></div>
+    <h3 id="plugins-heading">Plugins</h3><div id="plugin-list"></div>
+    <p class="muted">OpenCode 2 reports live MCP and plugin status, including built-in plugins. With OpenCode 1, plugins are shown as “Configured”; loading and health cannot be verified.</p>
+    <div class="dialog-footer"><span id="integrations-updated" class="muted"></span><button id="refresh-integrations" class="quiet">Refresh</button></div>
+  </dialog>
+  <dialog id="session-dialog" aria-labelledby="session-dialog-title">
+    <form id="session-form">
+      <div class="dialog-header"><div><div class="eyebrow">START A CONVERSATION</div><h2 id="session-dialog-title">New session</h2></div><button type="button" id="close-session" class="icon" aria-label="Close">×</button></div>
+      <label for="new-session-name">Session name <span class="muted">optional</span></label>
+      <input id="new-session-name" maxlength="120" placeholder="Leave blank for a random name" autocomplete="off">
+      <p class="muted">Your session name and conversation are saved automatically.</p>
+      <label class="approval-mode"><input id="new-session-auto-approve" type="checkbox"> Auto-approve actions (God mode)</label>
+      <p class="muted">Tools run without approval prompts in this session. Explicit blocks still apply; questions still need your answer.</p>
+      <label for="session-agent">Agent</label><select id="session-agent" required></select>
+      <p id="session-hint" class="muted">Choose an existing agent or import one from a Markdown file.</p>
+      <div class="session-import-actions"><button type="button" id="import-agent" class="quiet">Import agent (.md) ↗</button><button type="button" id="import-context" class="quiet">Import context folder ↗</button><button type="button" id="session-create-agent" class="quiet">Create agent</button></div>
+      <input id="agent-file" type="file" accept=".md,text/markdown" hidden>
+      <section class="session-extra-context" aria-label="Extra session context">
+        <button type="button" id="add-extra-context" class="quiet">Add extra context from md files</button>
+        <input id="extra-context-files" type="file" accept=".md,text/markdown" multiple hidden>
+        <p class="muted">Optional · up to 16 Markdown files, 64 KB each (256 KB total). Saved with this session and included in the agent’s context.</p>
+        <div id="extra-context-list"></div>
+      </section>
+      <p id="session-error" role="alert" hidden></p>
+      <div class="dialog-footer"><button type="button" id="cancel-session" class="quiet">Cancel</button><button id="start-session" class="primary" type="submit">Start session</button></div>
+    </form>
+  </dialog>
+  <dialog id="configuration-dialog" aria-labelledby="configuration-title">
+    <div class="dialog-header"><div><div class="eyebrow" id="configuration-scope"></div><h2 id="configuration-title">OpenCode configuration</h2></div><button id="close-configuration" class="icon" aria-label="Close">×</button></div>
+    <label for="configuration-source">Configuration source</label><div class="config-picker"><select id="configuration-source"></select><button id="configuration-browse" class="quiet">Browse…</button></div>
+    <p id="configuration-help" class="muted"></p>
+    <p class="muted">Priority: session → agent → global → system. Only the file path is saved. The file remains in its original location. Stop running turns before applying a change.</p>
+    <p id="configuration-error" role="alert" hidden></p>
+    <div class="dialog-footer"><button id="apply-configuration" class="primary">Apply configuration</button></div>
+  </dialog>
+  <dialog id="commands-dialog" aria-labelledby="commands-title">
+    <div class="dialog-header"><h2 id="commands-title">OpenCode commands</h2><button id="close-commands" class="icon" aria-label="Close">×</button></div>
+    <label for="command-choice">Command</label><select id="command-choice"></select>
+    <p id="command-description" class="muted"></p><label for="command-arguments">Arguments <span class="muted">optional</span></label><input id="command-arguments" placeholder="Arguments passed to the command">
+    <p class="muted">Commands run in this session using OpenCode’s templates. They can call tools and consume model tokens.</p>
+    <div class="dialog-footer"><button id="run-command" class="primary">Run command</button></div>
+  </dialog>
+  <dialog id="include-context-dialog" aria-labelledby="include-context-title">
+    <h2 id="include-context-title">Include the context folder?</h2>
+    <p class="muted">Should the agent also have access to the other files in the Markdown file’s folder? The folder will stay linked in its original location.</p>
+    <p id="include-context-path" class="repo"></p>
+    <div class="dialog-footer"><button id="cancel-context-import" class="quiet">Cancel</button><button id="file-only" class="quiet">Only this file</button><button id="include-folder" class="primary">Include folder</button></div>
+  </dialog>
+  <dialog id="agent-dialog">
+    <form id="agent-form"><div class="dialog-header"><div><div class="eyebrow">AGENT PROFILE</div><h2 id="agent-dialog-title">New agent</h2></div><button type="button" id="close-agent" class="icon" aria-label="Close">×</button></div>
+      <label>Name<input id="agent-name" placeholder="Nightly analyst" required maxlength="80"></label>
+      <label for="agent-config-source">OpenCode configuration <span class="muted">optional · overrides the global default</span></label><div class="config-picker"><select id="agent-config-source"></select><button type="button" id="agent-config-browse" class="quiet">Browse…</button></div>
+      <label>Model <span class="muted">optional · uses your OpenCode configuration</span><input id="agent-model" placeholder="provider/model"></label>
+      <div class="label-row"><label for="agent-instructions">Agent instructions</label><button type="button" id="import-md" class="quiet">Import .md ↗</button></div>
+      <textarea id="agent-instructions" rows="8" placeholder="# Role&#10;Describe what the agent does and how it should work." required></textarea>
+      <div class="label-row"><label>Context folder <span class="muted">optional · linked in its original location</span></label><button type="button" id="choose-context" class="quiet">Choose folder</button></div><div id="context-folder"></div>
+      <div id="main-file-field" hidden><label for="main-instructions-file">Main instructions file</label><select id="main-instructions-file"></select><p class="muted">Selecting a file replaces the instructions above. Your edits are saved with the agent; source files are kept unchanged.</p></div>
+      <div class="label-row"><label>Repositories <span class="muted">optional · paths can be supplied in the instructions or chat</span></label><button type="button" id="add-repository" class="quiet">＋ Add folder</button></div><div id="repository-list"></div>
+      <details><summary>MCP servers</summary><label for="agent-mcp" class="muted">JSON object with OpenCode MCP configuration</label><textarea id="agent-mcp" rows="4" spellcheck="false" placeholder="{}"></textarea></details>
+      <p class="muted">Changes apply to new sessions. Tools that perform actions will ask for approval.</p>
+      <p id="form-error" role="alert" hidden></p><div class="dialog-footer"><button id="delete-agent" class="quiet danger" type="button" hidden>Delete agent</button><button id="save-agent" class="primary" type="submit">Save agent</button></div>
+    </form>
+  </dialog>
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <h2 id="delete-title"></h2><p id="delete-description"></p><p id="delete-error" role="alert" hidden></p>
+    <div class="dialog-footer"><button id="cancel-delete" class="quiet" autofocus>Cancel</button><button id="confirm-delete" class="danger-button">Delete permanently</button></div>
+  </dialog>
+  <dialog id="fork-dialog"><form id="fork-form"><h2>Fork session</h2><label>Session name<input id="fork-name" required maxlength="120" autocomplete="off"></label><p class="muted">Start an independent conversation with a copy of this session’s history.</p><p id="fork-error" role="alert" hidden></p><div class="dialog-footer"><button type="button" id="cancel-fork" class="quiet">Cancel</button><button id="create-fork" type="submit" class="primary">Create fork</button></div></form></dialog>
+  <dialog id="name-dialog"><form id="name-form"><h2 id="name-title">Rename session</h2><label>Title<input id="session-name" required maxlength="120"></label><div class="dialog-footer"><button type="button" id="cancel-name" class="quiet">Cancel</button><button class="primary" type="submit">Save</button></div></form></dialog>
+  <div id="session-context-menu" popover="auto" role="menu" aria-label="Session options">
+    <button id="session-context-fork" type="button" role="menuitem" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="6" cy="4" r="2"/><circle cx="18" cy="4" r="2"/><circle cx="6" cy="20" r="2"/><path d="M6 6v12m12-12v2a4 4 0 0 1-4 4H6"/></svg>Fork</button>
+    <button id="session-context-delete" type="button" role="menuitem" tabindex="-1" class="danger"><span aria-hidden="true">×</span>Delete</button>
+  </div>
+  <div id="agent-context-menu" popover="auto" role="menu" aria-label="Agent options">
+    <button id="agent-context-edit" type="button" role="menuitem" tabindex="-1">Edit agent</button>
+    <button id="agent-context-delete" type="button" role="menuitem" tabindex="-1" class="danger">Delete agent…</button>
+  </div>
+  <div id="copied-toast" popover="manual" role="status" aria-live="polite" aria-atomic="true">Copied</div>
+  <div id="palette-menu" popover="auto" role="group" aria-label="Color palette"><button type="button" data-palette="green" aria-label="Green" title="Green" aria-pressed="true"><span class="palette-dot" aria-hidden="true"></span></button><button type="button" data-palette="blue" aria-label="Pastel blue" title="Pastel blue" aria-pressed="false"><span class="palette-dot" aria-hidden="true"></span></button><button type="button" data-palette="pink" aria-label="Pastel pink" title="Pastel pink" aria-pressed="false"><span class="palette-dot" aria-hidden="true"></span></button></div>
+  <script src="node_modules/marked/lib/marked.umd.js"></script>
+  <script src="node_modules/dompurify/dist/purify.min.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>
