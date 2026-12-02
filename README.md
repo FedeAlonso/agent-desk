@@ -162,6 +162,8 @@ Fixes, documentation, and UI improvements are welcome. Read [CONTRIBUTING.md](CO
 
 **Does it work on Windows and Linux?** Packaging targets exist, but native execution is not yet validated. macOS Apple Silicon is the tested platform.
 
+**Who is Orbit?** Orbit is Agent Desk’s pixel-art robot mascot—the little character in the app and at the top of this README.
+
 **Is this design yours?** A collaboration between a human and AI, with a surprising number of discussions about button placement. Orbit declined to comment.
 
 **Did you use AI?** Yes. Agent Desk has been almost fully vibe-coded. A human supplies the ideas and strong opinions; AI does most of the typing. The tests still have to pass.
