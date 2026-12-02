@@ -2,13 +2,14 @@
 
 An open-source desktop workspace for managing AI agents and persistent sessions.
 
-**Version 0.1.0 — early preview.** The current implementation integrates OpenCode as its only harness. Desktop integration is tested with OpenCode 2.3.0 on macOS Apple Silicon; other harnesses are not supported yet.
+**Version 0.1.1 — early preview.** The current implementation integrates OpenCode as its only harness. Desktop integration is tested with OpenCode 2.3.0 on macOS Apple Silicon; other harnesses are not supported yet.
 
 ## Features
 
 - **Markdown-defined agents.** Create an agent in the app, import a `.md` file, or link a context folder and choose its main instructions file.
 - **Flexible project context.** Work across multiple local repositories, attach extra Markdown context to a session, and drag files into the message box to insert their original paths. Repositories are optional.
 - **Persistent sessions.** Name conversations and return to their saved history, agent instructions, context, and model settings after reopening the app. Each session also remembers its reading position and expanded activity blocks.
+- **Share between sessions.** Send a complete message or selected text to another session with an optional instruction and a link back to the source. Busy destinations receive it in their queue.
 - **Independent forks.** Copy a session's history into a named fork and continue each conversation separately.
 - **Model and mode controls.** Choose from configured providers and models, switch between Build and Plan, select model variants, run harness commands, and compact long conversations.
 - **Configuration overrides.** Select a global OpenCode configuration, then override it for individual agents or sessions.
@@ -51,6 +52,15 @@ Choose an existing agent, import instructions or a context folder, and attach ex
 The integrations panel shows each integration's source and available status. These entries are demo fixtures.
 
 ![MCP and plugin panel showing sample connected, disabled, active, and configured integrations](docs/screenshots/integrations.png)
+
+</details>
+
+<details>
+<summary>Share a message with another session</summary>
+
+Review the text, choose the recipient, and add an optional instruction before sending.
+
+![Send to session dialog with the destination picker, shared answer, and optional instruction](docs/screenshots/session-sharing.png)
 
 </details>
 
@@ -283,3 +293,11 @@ Each session has a vertical **⋮** menu with **Fork** and **Delete**. Fork asks
 Use **Creation Date ↑/↓** in either sidebar heading to sort agents or sessions by creation time. Drag a row above or below another to switch that list to manual ordering; **Alt + Up/Down** also moves a focused row. Each list remembers its own ordering across restarts. Searching and hiding archived sessions do not discard hidden entries or their relative order. Existing agents recover their creation date from the saved agent file’s creation time when available, otherwise the earliest stored timestamp.
 
 Each session remembers its reading position and expanded activity blocks locally across session switches and app restarts. Sessions without a saved position open directly at the newest messages. Conversation scrolling is immediate; updates keep the current reading position, or follow new messages when already at the bottom.
+
+## Send to session
+
+Hover over a conversation message and open **⋮**, or right-click inside it. Choose **Send message to session…** to forward its answer text, or select an excerpt first and choose **Send selected text to session…**. Whole-message sharing excludes hidden reasoning and tool output; explicitly selected text can be shared from those blocks too.
+
+Choose another active session, review or edit the shared text, and optionally tell the recipient what to do with it. Click **Send to session**. The destination uses its own model, mode, permissions, and context. If it is already working, the message joins its normal queue. The source session continues without a new agent turn. Archived destinations must be restored first.
+
+The delivered message includes the source session name, working directory, and an **Open original message** link. The link opens and highlights that message inside Agent Desk, including after a restart. Renaming a session does not break the link; deleting the original session leaves the shared text available but makes the link unavailable. History, files, and permissions are not copied to the recipient. Relative file paths are not rewritten; use the recorded source working directory to locate them.

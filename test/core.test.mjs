@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile, mkdir, realpath, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { droppedFilePaths, resolveMessageLink, Store, agentConfig, integrationSummary, readAgentFile, readContextFolder, readContextInstructions, assertSupportedOpenCodeVersion, Runtime, readExtraContextFiles, sessionProfile, sessionTitle, binaryCandidates } from '../core.mjs';
+import { sharedMessage, droppedFilePaths, resolveMessageLink, Store, agentConfig, integrationSummary, readAgentFile, readContextFolder, readContextInstructions, assertSupportedOpenCodeVersion, Runtime, readExtraContextFiles, sessionProfile, sessionTitle, binaryCandidates } from '../core.mjs';
 
 async function fixture() {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'agent-desk-test-'));
@@ -364,4 +364,18 @@ test('sidebar preferences persist independently, validate IDs, and preserve othe
   assert.deepEqual(reopened.data.settings,before);
   assert.equal(reopened.data.settings.configFile,'/custom/config.json');
   assert.deepEqual(reopened.data.sessions.map(item=>item.id),['visible','hidden'], 'ordering changes do not replace session data');
+});
+
+test('shared context includes a stable source link and optional instruction within message limits', () => {
+  const source = {id:'source session',title:'Investigation',directory:'/workspace/source'};
+  const text = sharedMessage(source,'msg/one','  Evidence from the source.  ','  Check the pipeline.  ');
+  assert(text.includes('Shared from session: Investigation'));
+  assert(text.includes('[Open original message](agent-desk://session/source%20session/msg%2Fone)'));
+  assert(text.includes('Source working directory: /workspace/source'));
+  assert(text.endsWith('Evidence from the source.\n\nYour instruction:\nCheck the pipeline.'));
+  assert(!sharedMessage(source,'msg1','Evidence').includes('Your instruction:'));
+  assert.throws(() => sharedMessage(source,'','Evidence'), /source message/);
+  assert.throws(() => sharedMessage(source,'msg1','   '), /text to share/);
+  assert.throws(() => sharedMessage(source,'msg1','Evidence','x'.repeat(10001)), /10,000/);
+  assert.throws(() => sharedMessage(source,'msg1','x'.repeat(100000)), /too long/);
 });

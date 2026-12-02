@@ -5,7 +5,7 @@ import { mkdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { sessionActivity, approveSessionPermissions } from './activity.mjs';
 import { getHarnessOptions, validateSelection, parseModel } from './harness.mjs';
-import { resolveMessageLink, droppedFilePaths, Store, Runtime, agentConfig, integrationSummary, readAgentFile, readContextFolder, readContextInstructions, readExtraContextFiles, sessionProfile, sessionTitle, effectiveConfiguration, validateConfigFile, discoverConfigFiles } from './core.mjs';
+import { resolveMessageLink, sharedMessage, droppedFilePaths, Store, Runtime, agentConfig, integrationSummary, readAgentFile, readContextFolder, readContextInstructions, readExtraContextFiles, sessionProfile, sessionTitle, effectiveConfiguration, validateConfigFile, discoverConfigFiles } from './core.mjs';
 
 app.setName('Agent Desk');
 // Keep existing profiles and sessions in their original location after the rename.
@@ -300,7 +300,7 @@ else {
       }
       throw new Error('Unknown session action.');
     });
-    handle('send-message', async (id, text) => {
+    async function sendMessage(id, text) {
       if (typeof text !== 'string' || !text.trim() || text.length > 100000) throw new Error('Message is empty or too long.');
       const session = store.session(id);
       const engine = runtime(session);
@@ -329,6 +329,25 @@ else {
       }
       session.updatedAt = new Date().toISOString();
       await store.save();
+      return { queued: working };
+    }
+    handle('send-message', sendMessage);
+    handle('share-message', async (sourceID, messageID, targetID, text, instruction) => {
+      const source = store.session(sourceID);
+      const target = store.session(targetID);
+      if (sourceID === targetID) throw new Error('Choose a different destination session.');
+      if (target.archived) throw new Error('Restore the destination session before sending to it.');
+      const message = sharedMessage(source, messageID, text, instruction);
+      const messages = await runtime(source).request(`/session/${encodeURIComponent(source.nativeID)}/message`);
+      if (!messages.some(item => item.info.id === messageID)) throw new Error('The original message is no longer available.');
+      try {
+        const result = await sendMessage(targetID, message);
+        return { ...result, sessionID: target.id, title: target.title };
+      } catch (error) {
+        pendingTurns.delete(targetID);
+        await markActivity(target, 'error');
+        throw error;
+      }
     });
     handle('resume-message', async (id, messageID) => {
       const session = store.session(id);

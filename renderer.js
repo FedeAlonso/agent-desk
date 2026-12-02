@@ -617,8 +617,31 @@ function controls() {
   $('#status').classList.toggle('busy', busy);
 }
 
+function sessionMessageLink(target) {
+  const match = /^agent-desk:\/\/session\/([^/?#]+)\/([^/?#]+)$/.exec(target);
+  if (!match) return null;
+  try { return { sessionID:decodeURIComponent(match[1]), messageID:decodeURIComponent(match[2]) }; } catch { return null; }
+}
+async function openSourceMessage(source) {
+  await refresh();
+  if (!workspace.sessions.some(session => session.id === source.sessionID)) throw new Error('The source session has been deleted. The shared text is still available here.');
+  await selectSession(source.sessionID);
+  const entry = [...$('#messages').querySelectorAll('.message-entry')].find(node => node.dataset.scrollId === source.messageID);
+  if (!entry) throw new Error('The source message is no longer available.');
+  const scroller = $('#messages');
+  scroller.scrollTop += entry.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 40;
+  entry.classList.add('source-message-highlight');
+  setTimeout(() => entry.classList.remove('source-message-highlight'), 2000);
+  updateConversationDate();
+}
 function bindMessageLink(link, target) {
   target = target.trim();
+  const source = sessionMessageLink(target);
+  if (source) {
+    link.href = '#'; link.title = 'Open the original message in Agent Desk';
+    link.onclick = event => { event.preventDefault(); run(() => openSourceMessage(source)); };
+    return;
+  }
   if (!target || /[\x00-\x1f]/.test(target) || (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^(?:https?:|file:|[a-z]:[\\/])/i.test(target))) {
     link.replaceWith(...link.childNodes);
     return;
@@ -694,7 +717,7 @@ function linkedText(tag, text, className, plain = false, literal = false) {
     const web = /^https?:\/\//i.test(target);
     const local = !/^[a-z][a-z0-9+.-]*:/i.test(target) || /^(?:file:|[a-z]:[\\/])/i.test(target);
     const file = /^(?:file:|[~./\\]|[a-z]:[\\/])/i.test(target) || /[\\/].*\.[a-z0-9]+(?::\d+(?::\d+)?)?$/i.test(target) || /^[^\n]+\.(?:md|html?|pdf|txt|json|ya?ml|csv|png|jpe?g|svg|log|mjs|cjs|jsx?|tsx?|py|go|rs|java|css|toml|xml|sql|zip|xlsx|docx)$/i.test(target);
-    if (web || (local && (markdown || file))) {
+    if (web || (markdown && sessionMessageLink(target)) || (local && (markdown || file))) {
       const link = element('a', literal ? match[0].slice(0, match[0].length - suffix.length) : markdown ? match[1] : target);
       bindMessageLink(link, target);
       node.append(link, document.createTextNode(suffix));
@@ -929,6 +952,17 @@ function renderMessages(messages) {
     const content = element('div', undefined, 'message-content');
     if (created) { entry.dataset.created = created; entry.classList.add('has-timestamp'); entry.append(messageTimestamp(created)); }
     entry.append(content); article.append(entry);
+    const shareText = message.parts.filter(part => part.type === 'text' && !part.synthetic).map(part => part.text || '').join('\n\n').trim();
+    if (message.info.id && (shareText || message.parts.some(part => part.type === 'reasoning' && part.text))) {
+      const action = element('button', '⋮', 'icon message-menu-toggle');
+      action.type = 'button'; action.title = 'Message options'; action.setAttribute('aria-label', 'Message options');
+      action.setAttribute('aria-haspopup', 'menu');
+      action.onmousedown = event => { if (window.getSelection()?.toString()) event.preventDefault(); };
+      const open = event => openMessageMenu(event, entry, message.info.id, shareText, action);
+      action.onclick = open; entry.oncontextmenu = event => { if (!event.target.closest('a')) open(event); };
+      entry.append(action);
+    }
+
     for (const [partIndex, part] of message.parts.entries()) {
       const activityID = `${message.info.id || messageIndex}:${part.id || partIndex}`;
       if (part.type === 'text' && !part.synthetic && part.text) content.append(assistant ? markdownText(part.text, 'message-text') : linkedText('p', part.text, 'message-text'));
@@ -974,6 +1008,81 @@ function renderMessages(messages) {
   renderedSessionID = selectedSession;
   updateConversationDate();
 }
+let messageMenuSource = null;
+let shareSource = null;
+let sharedDestination = null;
+let sharedToastTimer;
+function openMessageMenu(event, entry, messageID, text, trigger) {
+  event.preventDefault();
+  const selection = window.getSelection();
+  const selected = selection?.rangeCount && entry.contains(selection.getRangeAt(0).commonAncestorContainer) ? selection.toString().trim() : '';
+  messageMenuSource = { sessionID:selectedSession, messageID, text, selected, trigger };
+  $('#share-whole-message').disabled = !text;
+  $('#share-selected-text').disabled = !selected;
+  const menu = $('#message-context-menu');
+  menu.style.left = '0px'; menu.style.top = '0px';
+  menu.showPopover();
+  const bounds = menu.getBoundingClientRect(), buttonBounds = trigger.getBoundingClientRect();
+  const x = event.type === 'contextmenu' ? event.clientX : buttonBounds.right;
+  const y = event.type === 'contextmenu' ? event.clientY : buttonBounds.bottom;
+  menu.style.left = `${Math.max(8, Math.min(x - bounds.width, window.innerWidth - bounds.width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - bounds.height - 8))}px`;
+  [...menu.querySelectorAll('button')].find(button => !button.disabled)?.focus();
+}
+async function openShareDialog(selectionOnly) {
+  const source = messageMenuSource;
+  if (!source) return;
+  const text = selectionOnly ? source.selected : source.text;
+  $('#message-context-menu').hidePopover();
+  if (!text) return;
+  await refresh();
+  const origin = workspace.sessions.find(session => session.id === source.sessionID);
+  if (!origin) throw new Error('The source session is no longer available.');
+  shareSource = source;
+  $('#share-destination').replaceChildren();
+  for (const session of orderedSidebarItems('sessions').filter(session => session.id !== source.sessionID && !session.archived)) {
+    const option = element('option', `${session.title} · ${session.profile.name}`);
+    option.value = session.id; $('#share-destination').append(option);
+  }
+  $('#share-origin').textContent = `From “${origin.title}” · ${selectionOnly ? 'Selected text' : 'Complete message'}`;
+  $('#share-text').value = text; $('#share-instruction').value = '';
+  $('#share-error').textContent = 'Create or restore another session to share context with it.';
+  $('#share-error').hidden = !!$('#share-destination').options.length;
+  $('#send-share').disabled = !$('#share-destination').options.length;
+  $('#share-dialog').showModal();
+}
+$('#share-whole-message').onclick = () => run(() => openShareDialog(false));
+$('#share-selected-text').onclick = () => run(() => openShareDialog(true));
+$('#message-context-menu').onkeydown = event => {
+  const buttons = [...$('#message-context-menu').querySelectorAll('button:not(:disabled)')];
+  const index = buttons.indexOf(document.activeElement);
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); buttons[(index + (event.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length]?.focus(); }
+  if (event.key === 'Escape') { event.preventDefault(); $('#message-context-menu').hidePopover(); messageMenuSource?.trigger.focus(); }
+};
+function closeShareDialog() { if (!$('#cancel-share').disabled) $('#share-dialog').close(); }
+$('#close-share').onclick = closeShareDialog;
+$('#cancel-share').onclick = closeShareDialog;
+$('#share-dialog').addEventListener('cancel', event => { if ($('#cancel-share').disabled) event.preventDefault(); });
+$('#share-form').onsubmit = async event => {
+  event.preventDefault();
+  if (!shareSource || $('#send-share').disabled) return;
+  const source = shareSource;
+  const targetID = $('#share-destination').value;
+  $('#send-share').disabled = true; $('#cancel-share').disabled = true; $('#close-share').disabled = true;
+  $('#send-share').textContent = 'Sending…'; $('#share-error').hidden = true;
+  try {
+    const result = await api.shareMessage(source.sessionID, source.messageID, targetID, $('#share-text').value, $('#share-instruction').value);
+    $('#share-dialog').close();
+    sharedDestination = result.sessionID;
+    $('#shared-toast span').textContent = `${result.queued ? 'Queued for' : 'Sent to'} “${result.title}”`;
+    clearTimeout(sharedToastTimer); $('#shared-toast').showPopover();
+    sharedToastTimer = setTimeout(() => $('#shared-toast').hidePopover(), 8000);
+    await refresh();
+  } catch (error) { $('#share-error').textContent = errorText(error); $('#share-error').hidden = false; }
+  finally { $('#send-share').disabled = !$('#share-destination').options.length; $('#cancel-share').disabled = false; $('#close-share').disabled = false; $('#send-share').textContent = 'Send to session'; }
+};
+$('#open-shared-session').onclick = () => run(async () => { $('#shared-toast').hidePopover(); await refresh(); if (!workspace.sessions.some(session => session.id === sharedDestination)) throw new Error('The destination session has been deleted.'); await selectSession(sharedDestination); });
+$('#dismiss-shared-toast').onclick = () => $('#shared-toast').hidePopover();
 function renderRequests(permissions, questions, id) {
   const container = $('#requests');
   container.replaceChildren();

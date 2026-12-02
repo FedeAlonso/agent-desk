@@ -9,6 +9,18 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { requestV2, nativeConfig } from './v2.mjs';
 
+export function sharedMessage(source, messageID, text, instruction = '') {
+  if (typeof messageID !== 'string' || !messageID || messageID.length > 200) throw new Error('Choose a source message.');
+  if (typeof text !== 'string' || !text.trim()) throw new Error('Choose some text to share.');
+  if (typeof instruction !== 'string' || instruction.length > 10000) throw new Error('Keep the instruction under 10,000 characters.');
+  const link = `agent-desk://session/${encodeURIComponent(source.id)}/${encodeURIComponent(messageID)}`;
+  const message = [`Shared from session: ${source.title}`, `[Open original message](${link})`,
+    `Source working directory: ${source.directory}`, '', text.trim(),
+    ...(instruction.trim() ? ['', 'Your instruction:', instruction.trim()] : [])].join('\n');
+  if (message.length > 100000) throw new Error('The shared message is too long. Select a smaller excerpt.');
+  return message;
+}
+
 export class Store {
   constructor(directory) {
     this.directory = directory;

@@ -119,6 +119,24 @@
     <h2 id="delete-title"></h2><p id="delete-description"></p><p id="delete-error" role="alert" hidden></p>
     <div class="dialog-footer"><button id="cancel-delete" class="quiet" autofocus>Cancel</button><button id="confirm-delete" class="danger-button">Delete permanently</button></div>
   </dialog>
+  <dialog id="share-dialog" aria-labelledby="share-title">
+    <form id="share-form">
+      <div class="dialog-header"><div><div class="eyebrow">SHARE CONTEXT</div><h2 id="share-title">Send to session</h2></div><button id="close-share" type="button" class="icon" aria-label="Close">×</button></div>
+      <p id="share-origin" class="muted"></p>
+      <label for="share-destination">Destination session</label><select id="share-destination" required></select>
+      <p class="muted">The message uses the destination’s model and settings. If it is working, the message joins its queue. Your current session continues.</p>
+      <label for="share-text">Shared text</label><textarea id="share-text" rows="7" required maxlength="100000"></textarea>
+      <label for="share-instruction">Your instruction <span class="muted">optional</span></label><textarea id="share-instruction" rows="3" maxlength="10000" placeholder="What should the other agent do with this information?"></textarea>
+      <p class="muted">Includes the source session name, working directory, and a link to the original message. Other history and files are not copied.</p>
+      <p id="share-error" role="alert" hidden></p>
+      <div class="dialog-footer"><button id="cancel-share" type="button" class="quiet">Cancel</button><button id="send-share" type="submit" class="primary">Send to session</button></div>
+    </form>
+  </dialog>
+  <div id="message-context-menu" popover="auto" role="menu" aria-label="Message options">
+    <button id="share-whole-message" role="menuitem" tabindex="-1">Send message to session…</button>
+    <button id="share-selected-text" role="menuitem" tabindex="-1">Send selected text to session…</button>
+  </div>
+  <div id="shared-toast" popover="manual" role="status" aria-live="polite"><span></span><button id="open-shared-session" class="quiet">Open session</button><button id="dismiss-shared-toast" class="icon" aria-label="Dismiss">×</button></div>
   <dialog id="fork-dialog"><form id="fork-form"><h2>Fork session</h2><label>Session name<input id="fork-name" required maxlength="120" autocomplete="off"></label><p class="muted">Start an independent conversation with a copy of this session’s history.</p><p id="fork-error" role="alert" hidden></p><div class="dialog-footer"><button type="button" id="cancel-fork" class="quiet">Cancel</button><button id="create-fork" type="submit" class="primary">Create fork</button></div></form></dialog>
   <dialog id="name-dialog"><form id="name-form"><h2 id="name-title">Rename session</h2><label>Title<input id="session-name" required maxlength="120"></label><div class="dialog-footer"><button type="button" id="cancel-name" class="quiet">Cancel</button><button class="primary" type="submit">Save</button></div></form></dialog>
   <div id="session-context-menu" popover="auto" role="menu" aria-label="Session options">
