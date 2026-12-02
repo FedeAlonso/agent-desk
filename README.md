@@ -6,28 +6,12 @@ An open-source desktop workspace for managing AI agents and persistent sessions.
 
 ## Features
 
-- **Markdown-defined agents.** Create an agent in the app, import a `.md` file, or link a context folder and choose its main instructions file.
-- **Flexible project context.** Work across multiple local repositories, attach extra Markdown context to a session, and drag files into the message box to insert their original paths. Repositories are optional.
-- **Persistent sessions.** Name conversations and return to their saved history, agent instructions, context, and model settings after reopening the app. Each session also remembers its reading position and expanded activity blocks.
-- **Share between sessions.** Send a complete message or selected text to another session with an optional instruction and a link back to the source. Busy destinations receive it in their queue.
-- **Independent forks.** Copy a session's history into a named fork and continue each conversation separately.
-- **Model and mode controls.** Choose from configured providers and models, switch between Build and Plan, select model variants, run harness commands, and compact long conversations.
-- **Configuration overrides.** Select a global OpenCode configuration, then override it for individual agents or sessions.
-- **MCP and plugin visibility.** Inspect the effective integrations for a session, their configuration source, and available live status.
-- **Approval controls.** Allow an action once, approve matching actions, reject it, or enable session-level auto-approval. Respond to agent questions in the conversation.
-- **Follow-ups while working.** Queue messages without waiting for the agent to finish. Press **Esc twice** to interrupt the current turn and use queued messages with OpenCode 2.
-- **Readable conversations.** Render Markdown, code blocks, tables, web links, and local file links. Separate Thoughts and Commands show previews and elapsed times, with message timestamps and a scrolling date indicator.
-- **Session organization.** Search, rename, archive, and delete sessions; edit or delete agents. Sort either sidebar list by creation date or reorder it with drag and drop.
-- **A workspace that fits.** Light and dark themes, green/blue/pink palettes, collapsible session context and agent options, automatic copy on selection, and a keep-awake toggle.
-
-## Screenshots
-
-One expandable preview for each feature above. Captured from the application UI using an isolated demo workspace. Conversations, paths, providers, and integration states are sample data; no personal sessions or credentials are shown.
+Expand a feature to see its description and screenshot. Screenshots use an isolated demo workspace with sample conversations, paths, providers, and integration states.
 
 <details>
 <summary>Markdown-defined agents</summary>
 
-Edit Markdown instructions, link a context folder, and choose the main instructions file.
+Create an agent in the app, import a `.md` file, or link a context folder and choose its main instructions file.
 
 ![Agent editor showing Markdown instructions, a context folder, the main instructions file selector, and an optional repository](docs/screenshots/markdown-agents.png)
 
@@ -36,7 +20,7 @@ Edit Markdown instructions, link a context folder, and choose the main instructi
 <details>
 <summary>Flexible project context</summary>
 
-Start a session with an existing or imported agent and attach extra Markdown context.
+Work across multiple local repositories, attach extra Markdown context to a session, and drag files into the message box to insert their original paths. Repositories are optional.
 
 ![New session dialog with agent import options and an additional requirements.md context file](docs/screenshots/new-session.png)
 
@@ -45,7 +29,7 @@ Start a session with an existing or imported agent and attach extra Markdown con
 <details>
 <summary>Persistent sessions</summary>
 
-Return to a named conversation with its agent snapshot, model selection, repositories, and Markdown context. Reading positions and expanded blocks are also remembered.
+Name conversations and return to their saved history, agent instructions, context, and model settings after reopening the app. Each session also remembers its reading position and expanded activity blocks.
 
 ![Named conversation with its saved agent instructions, model, working directory, repository, and extra context in the right sidebar](docs/screenshots/workspace-light.png)
 
@@ -54,7 +38,7 @@ Return to a named conversation with its agent snapshot, model selection, reposit
 <details>
 <summary>Share between sessions</summary>
 
-Send a whole message or selected text to another session, with an editable excerpt and optional instruction.
+Send a complete message or selected text to another session with an optional instruction and a link back to the source. Busy destinations receive it in their queue.
 
 ![Send to session dialog showing the recipient, shared answer, and optional follow-up instruction](docs/screenshots/session-sharing.png)
 
@@ -63,7 +47,7 @@ Send a whole message or selected text to another session, with an editable excer
 <details>
 <summary>Independent forks</summary>
 
-Choose a name for an independent conversation that starts with a copy of the original session’s history.
+Copy a session's history into a named fork and continue each conversation separately.
 
 ![Fork session dialog with the original session name followed by fork](docs/screenshots/session-fork.png)
 
@@ -72,7 +56,7 @@ Choose a name for an independent conversation that starts with a copy of the ori
 <details>
 <summary>Model and mode controls</summary>
 
-Select Plan mode, a configured model, and a model variant. Commands, Fork, and Compact are available beside the selectors.
+Choose from configured providers and models, switch between Build and Plan, select model variants, run harness commands, and compact long conversations.
 
 ![Agent options with Plan mode, a configured demo model, a thorough variant, and commands and compaction controls](docs/screenshots/model-controls.png)
 
@@ -81,7 +65,7 @@ Select Plan mode, a configured model, and a model variant. Commands, Fork, and C
 <details>
 <summary>Configuration overrides</summary>
 
-Choose a configuration file for one session. The dialog explains the session → agent → global → system priority.
+Select a global OpenCode configuration, then override it for individual agents or sessions.
 
 ![Session configuration dialog selecting a team configuration file and showing configuration inheritance priority](docs/screenshots/configuration-overrides.png)
 
@@ -90,7 +74,7 @@ Choose a configuration file for one session. The dialog explains the session →
 <details>
 <summary>MCP and plugin visibility</summary>
 
-Inspect the effective MCP servers and plugins, their configuration sources, and the status available from the harness. These entries are demo fixtures.
+Inspect the effective integrations for a session, their configuration source, and available live status.
 
 ![Integrations dialog with sample connected and disabled MCP servers and active and configured plugins](docs/screenshots/integrations.png)
 
@@ -99,7 +83,7 @@ Inspect the effective MCP servers and plugins, their configuration sources, and 
 <details>
 <summary>Approval controls</summary>
 
-Review a requested action, allow it once, approve matching actions, or reject it. Session-level auto-approval is available in Agent options.
+Allow an action once, approve matching actions, reject it, or enable session-level auto-approval. Respond to agent questions in the conversation.
 
 ![Conversation with an approval request and Allow once, Allow matching actions, and Reject buttons](docs/screenshots/approval-controls.png)
 
@@ -108,7 +92,7 @@ Review a requested action, allow it once, approve matching actions, or reject it
 <details>
 <summary>Follow-ups while working</summary>
 
-Keep sending messages while the agent runs. Queued messages remain visible, and Stop or Esc twice interrupts the turn and uses the queue with OpenCode 2.
+Queue messages without waiting for the agent to finish. Press **Esc twice** to interrupt the current turn and use queued messages with OpenCode 2.
 
 ![Working session with a running command, two queued messages, a draft follow-up, and Stop and Queue buttons](docs/screenshots/queued-messages.png)
 
@@ -117,7 +101,7 @@ Keep sending messages while the agent runs. Queued messages remain visible, and 
 <details>
 <summary>Readable conversations</summary>
 
-Read Markdown tables, code blocks, links, Thoughts, and Commands with timestamps, previews, and elapsed durations.
+Render Markdown, code blocks, tables, web links, and local file links. Separate Thoughts and Commands show previews and elapsed times, with message timestamps and a scrolling date indicator.
 
 ![Conversation showing a formatted Markdown table, an HTML code block, links, and timed Thought and Command previews](docs/screenshots/conversation-markdown.png)
 
@@ -126,7 +110,7 @@ Read Markdown tables, code blocks, links, Thoughts, and Commands with timestamps
 <details>
 <summary>Session organization</summary>
 
-Sort the sidebar by creation date or reorder it manually. Each session’s menu offers Fork and Delete; search and archive controls remain close by.
+Search, rename, archive, and delete sessions; edit or delete agents. Sort either sidebar list by creation date or reorder it with drag and drop.
 
 ![Manually ordered session list with creation date controls, search, archive filtering, and the Fork and Delete context menu](docs/screenshots/session-organization.png)
 
@@ -135,7 +119,7 @@ Sort the sidebar by creation date or reorder it manually. Each session’s menu 
 <details>
 <summary>A workspace that fits</summary>
 
-Switch between light and dark themes and three palettes. Collapse session context and Agent options, copy selections automatically, or use the footer’s keep-awake toggle.
+Light and dark themes, green/blue/pink palettes, collapsible session context and agent options, automatic copy on selection, and a keep-awake toggle.
 
 ![Dark workspace with a pastel blue palette, the three-color palette picker, collapsed session context and agent options, and the keep-awake footer control](docs/screenshots/workspace-appearance.png)
 
