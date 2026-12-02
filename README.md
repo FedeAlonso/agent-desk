@@ -4,6 +4,56 @@ An open-source desktop workspace for managing AI agents and persistent sessions.
 
 **Version 0.1.0 — early preview.** The current implementation integrates OpenCode as its only harness. Desktop integration is tested with OpenCode 2.3.0 on macOS Apple Silicon; other harnesses are not supported yet.
 
+## Features
+
+- **Markdown-defined agents.** Create an agent in the app, import a `.md` file, or link a context folder and choose its main instructions file.
+- **Flexible project context.** Work across multiple local repositories, attach extra Markdown context to a session, and drag files into the message box to insert their original paths. Repositories are optional.
+- **Persistent sessions.** Name conversations and return to their saved history, agent instructions, context, and model settings after reopening the app. Each session also remembers its reading position and expanded activity blocks.
+- **Independent forks.** Copy a session's history into a named fork and continue each conversation separately.
+- **Model and mode controls.** Choose from configured providers and models, switch between Build and Plan, select model variants, run harness commands, and compact long conversations.
+- **Configuration overrides.** Select a global OpenCode configuration, then override it for individual agents or sessions.
+- **MCP and plugin visibility.** Inspect the effective integrations for a session, their configuration source, and available live status.
+- **Approval controls.** Allow an action once, approve matching actions, reject it, or enable session-level auto-approval. Respond to agent questions in the conversation.
+- **Follow-ups while working.** Queue messages without waiting for the agent to finish. Press **Esc twice** to interrupt the current turn and use queued messages with OpenCode 2.
+- **Readable conversations.** Render Markdown, code blocks, tables, web links, and local file links. Separate Thoughts and Commands show previews and elapsed times, with message timestamps and a scrolling date indicator.
+- **Session organization.** Search, rename, archive, and delete sessions; edit or delete agents. Sort either sidebar list by creation date or reorder it with drag and drop.
+- **A workspace that fits.** Light and dark themes, green/blue/pink palettes, collapsible session context and agent options, automatic copy on selection, and a keep-awake toggle.
+
+## Screenshots
+
+Captured from the application UI using an isolated demo workspace. Conversations, paths, providers, and integration states below are sample data; no personal sessions or credentials are shown.
+
+**Light theme — conversation, agent controls, session status, and saved context.**
+
+![Agent Desk light theme showing a review conversation, Thought and Command previews, model controls, and session context](docs/screenshots/workspace-light.png)
+
+<details>
+<summary>Dark theme with the pastel blue palette</summary>
+
+Agent options can be collapsed to leave more room for the conversation.
+
+![Agent Desk dark theme with a pastel blue palette and collapsed agent options](docs/screenshots/workspace-dark.png)
+
+</details>
+
+<details>
+<summary>Create a named session and add Markdown context</summary>
+
+Choose an existing agent, import instructions or a context folder, and attach extra Markdown files to the new session.
+
+![New session dialog with a session name, agent selection, import options, and an extra Markdown context file](docs/screenshots/new-session.png)
+
+</details>
+
+<details>
+<summary>Inspect MCP servers and plugins</summary>
+
+The integrations panel shows each integration's source and available status. These entries are demo fixtures.
+
+![MCP and plugin panel showing sample connected, disabled, active, and configured integrations](docs/screenshots/integrations.png)
+
+</details>
+
 ## Getting started
 
 ### 1. Install the prerequisites
