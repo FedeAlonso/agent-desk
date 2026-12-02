@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <rect width="1280" height="640" fill="#101718"/>
+  <g transform="translate(96 150) scale(24)" shape-rendering="crispEdges"><path fill="#9addb7" d="M4 0h4v1H4zM3 1h6v1H3zM2 2h8v1H2zM2 3h2v1H2zM8 3h2v1H8zM2 4h2v1H2zM8 4h2v1H8zM2 5h8v1H2zM3 6h6v1H3zM4 7h4v1H4zM3 8h6v1H3zM2 9h1v1H2zM4 9h4v1H4zM9 9h1v1H9zM4 10h1v1H4zM7 10h1v1H7zM3 11h2v1H3zM7 11h2v1H7z"/></g>
+  <g font-family="-apple-system, BlinkMacSystemFont, Arial, sans-serif">
+    <text x="432" y="190" fill="#9addb7" font-size="18" font-weight="600" letter-spacing="3">LOCAL AGENT WORKSPACE</text>
+    <text x="426" y="281" fill="#f1f6f3" font-size="86" font-weight="700" letter-spacing="-3">Agent Desk</text>
+    <text x="432" y="342" fill="#c5d2cd" font-size="28">An open-source desktop workspace</text>
+    <text x="432" y="384" fill="#c5d2cd" font-size="28">for AI agents and persistent sessions.</text>
+    <path d="M96 526H1184" stroke="#9addb7" stroke-opacity=".2"/>
+    <text x="96" y="571" fill="#93a8a0" font-size="18">github.com/FedeAlonso/agent-desk</text>
+    <text x="1184" y="571" fill="#9addb7" font-size="15" font-weight="600" letter-spacing="2" text-anchor="end">OPEN SOURCE</text>
+  </g>
+</svg>
