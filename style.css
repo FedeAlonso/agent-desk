@@ -952,3 +952,6 @@ body.context-collapsed .context { display:none; }
 #shared-toast { position:fixed; inset:auto 24px 24px auto; margin:0; padding:10px 14px; max-width:calc(100vw - 48px); background:var(--surface); color:var(--text); border:1px solid var(--accent-border); border-radius:10px; box-shadow:0 8px 30px #0003; }
 #shared-toast:popover-open { display:flex; align-items:center; gap:12px; }
 @media (hover:none) { .message-menu-toggle { opacity:1; } }
+
+.session-unread { flex:none; width:6px; height:6px; border-radius:50%; background:#9ac2f0; margin-left:3px; }
+:root[data-theme="light"] .session-unread { background:#397cbf; }

@@ -7,7 +7,7 @@ Bug fixes, documentation, accessibility improvements, and focused UI changes are
 1. Fork the repository and clone your fork.
 2. Install Node.js 22.12 or newer (Node.js 24 LTS is recommended), Git, and a configured OpenCode installation.
 3. Run `npm ci`, then `npm start` from the repository root.
-4. Create a branch for your change.
+4. Create a feature branch for your change, using `feat/<short-name>` (for example, `feat/unread_tip`). Keep `main` unchanged until the change has been validated and approved for merging.
 
 See the [user guide](docs/guide.md#getting-started) for provider configuration and troubleshooting. Your own provider may charge for model usage.
 
@@ -33,6 +33,6 @@ For documentation changes, check local links and image paths. For interface chan
 
 ## Open a pull request
 
-Explain the problem, what changes for the user, and how you checked it. Link the related issue when there is one. Mention any platform behavior you could not verify.
+Explain the problem, what changes for the user, and how you checked it. Link the related issue when there is one. Mention any platform behavior you could not verify. Include screenshots of the functionality in the PR description, using sample data; show before and after when it helps explain the change.
 
 The desktop integration is currently tested on macOS Apple Silicon with OpenCode 2.3.0. Other platform contributions are welcome; distinguish building a package from verifying it on the target operating system.

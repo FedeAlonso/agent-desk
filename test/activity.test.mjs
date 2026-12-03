@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sessionActivity, approveSessionPermissions } from '../activity.mjs';
+import { sessionActivity, approveSessionPermissions, activitySnapshot, updateActivity, acknowledgeCompletion } from '../activity.mjs';
 
 test('session indicators prioritize user intervention over a running agent', () => {
   assert.equal(sessionActivity({ status: { type: 'running' }, permissions: [{}] }), 'waiting');
@@ -58,4 +58,38 @@ test('disabling auto approval stops subsequent grants, and vanished requests are
   session.autoApprove = true;
   assert.deepEqual(await approveSessionPermissions({ async request() { const error = new Error('Gone'); error.status = 404; throw error; } }, session, [requests[0]]), []);
   await assert.rejects(approveSessionPermissions({ async request() { throw new Error('Connection failed'); } }, session, [requests[0]]), /Connection failed/);
+});
+
+
+test('completed turns stay unread until acknowledged, without repeated polls re-marking them', () => {
+  const session = {activity:'working'};
+  assert.equal(updateActivity(session, 'done'), true);
+  assert.deepEqual(activitySnapshot(session), {activity:'done', unread:true, completionVersion:1});
+  assert.equal(acknowledgeCompletion(session, 1), true);
+  assert.equal(updateActivity(session, 'done'), false);
+  assert.equal(activitySnapshot(session).unread, false);
+  assert.equal(acknowledgeCompletion(session, 1), false);
+});
+
+test('a stale read acknowledgment cannot clear a newer completion', () => {
+  const session = {activity:'working'};
+  updateActivity(session, 'done');
+  updateActivity(session, 'working');
+  updateActivity(session, 'done');
+  assert.equal(acknowledgeCompletion(session, 1), false);
+  assert.deepEqual(activitySnapshot(session), {activity:'done', unread:true, completionVersion:2});
+  assert.equal(acknowledgeCompletion(session, 2), true);
+  assert.throws(() => acknowledgeCompletion(session, -1), /Invalid completion/);
+  assert.throws(() => acknowledgeCompletion(session, '2'), /Invalid completion/);
+});
+
+test('legacy completions remain read and other activity statuses do not carry unread markers', () => {
+  const session = {activity:'done'};
+  assert.equal(updateActivity(session, 'done'), false);
+  assert.equal(activitySnapshot(session).unread, false);
+  for (const activity of ['working', 'waiting', 'error', 'interrupted', 'idle']) {
+    updateActivity(session, 'done');
+    updateActivity(session, activity);
+    assert.equal(activitySnapshot(session).unread, false);
+  }
 });

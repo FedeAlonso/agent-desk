@@ -1082,6 +1082,23 @@ try {
   assert.equal(await evaluate('selectedSession'), originalSelected);
   await waitUntil(`document.querySelector('.session-row[data-session-id="${automatic.id}"] .session-state').dataset.state === 'done'`, 'automatic tool approval completed in background');
   assert.equal(await readFile(marker, 'utf8'), 'persisted');
+  const unreadDot = `document.querySelector('.session-row[data-session-id="${automatic.id}"] .session-unread')`;
+  await waitUntil(`!${unreadDot}.hidden`, 'unread dot beside background completion');
+  await evaluate(`window.desk.sessionState(${JSON.stringify(automatic.id)})`);
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === automatic.id).unread, true);
+  await screenshot('unread-background-completion');
+  await shutdown();
+  await boot();
+  await evaluate('refresh()');
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === automatic.id).unread, true);
+  assert.equal(await evaluate(`${unreadDot}.hidden`), false);
+  await evaluate(`selectSession(${JSON.stringify(automatic.id)})`);
+  await waitUntil(`!workspace.sessions.find(s => s.id === ${JSON.stringify(automatic.id)}).unread`, 'opening a completed conversation clears unread');
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === automatic.id).unread, false);
+  const readFork = await evaluate(`window.desk.harnessAction(${JSON.stringify(automatic.id)}, 'fork', 'Read completion fork')`);
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === readFork.sessionID).unread, false);
+  await evaluate('refresh()');
+  await evaluate(`selectSession(${JSON.stringify(originalSelected)})`);
 
   const manual = await evaluate(`window.desk.createSession(${JSON.stringify(created.profiles[0].id)}, [], 'Enable auto approval while waiting')`);
   await evaluate('refresh()');
@@ -1092,6 +1109,8 @@ try {
   await evaluate('document.querySelector("#session-auto-approve").checked = true; document.querySelector("#session-auto-approve").dispatchEvent(new Event("change"))');
   await waitUntil(`document.querySelector('.session-row[data-session-id="${manual.id}"] .session-state').dataset.state === 'done' && !document.querySelector('#session-auto-approve').disabled`, 'enabling auto approvals resolves pending request');
   assert(!await evaluate('document.querySelector("#requests").textContent.includes("Approval required")'));
+  await waitUntil(`!workspace.sessions.find(s => s.id === ${JSON.stringify(manual.id)}).unread`, 'completion in the visible session is already read');
+  assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === manual.id).unread, false);
   const savedModes = JSON.parse(await readFile(path.join(initial.dataDirectory, 'workspace.json'), 'utf8'));
   assert.equal(savedModes.sessions.find(session => session.id === manual.id).autoApprove, true);
   await waitUntil('!document.querySelector("#session-mode").disabled', 'idle after automatic shell');
@@ -1199,7 +1218,7 @@ try {
   assert.equal(await evaluate('document.querySelectorAll("#agents .agent-row").length'), 0);
   assert(!afterDeletionRestart.profiles.some(profile => profile.id === originalAgent.id));
   assert.deepEqual(errors, []);
-  console.log(`PASS: Auto approvals, pending approval toggling, Plan denies, background status markers, named sessions and abrupt-close recovery passed; agent/session deletion, context attachments and existing harness flows also passed. Local test provider; no paid inference.\nScreenshots: ${directory}`);
+  console.log(`PASS: Auto approvals, pending approval toggling, Plan denies, background status markers and persisted unread completions, named sessions and abrupt-close recovery passed; agent/session deletion, context attachments and existing harness flows also passed. Local test provider; no paid inference.\nScreenshots: ${directory}`);
   }
 } catch (error) {
   try {

@@ -69,6 +69,8 @@ let resolvingFiles = false;
 let sessionDraftVersion = 0;
 let updatingApproval = false;
 let activityTimer;
+let viewedCompletion = null;
+let acknowledgingCompletion = false;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -224,7 +226,9 @@ function renderSidebar() {
     const heading = element('div', undefined, 'session-heading');
     const badge = element('span', undefined, 'session-state');
     badge.setAttribute('role', 'img');
-    heading.append(badge, element('strong', `${session.archived ? '▤ ' : ''}${session.title}`));
+    const unread = element('span', undefined, 'session-unread');
+    unread.hidden = true; unread.title = 'Unread completion'; unread.setAttribute('role', 'img'); unread.setAttribute('aria-label', 'Unread completion');
+    heading.append(badge, element('strong', `${session.archived ? '▤ ' : ''}${session.title}`), unread);
     item.append(heading, element('small',
       `${session.profile.name} · ${new Date(session.createdAt).toLocaleDateString('en', { day: 'numeric', month: 'short' })}`));
     const row = element('div', undefined, 'session-row');
@@ -259,6 +263,7 @@ function renderSessionStatuses() {
     badge.textContent = icon;
     badge.title = label;
     badge.setAttribute('aria-label', label);
+    row.querySelector('.session-unread').hidden = state !== 'done' || session.unread !== true;
   }
   updateSessionMenu();
 }
@@ -266,10 +271,25 @@ async function refreshActivities() {
   clearTimeout(activityTimer);
   try {
     const states = await api.sessionActivities();
-    for (const session of workspace.sessions) if (Object.hasOwn(states, session.id)) session.activity = states[session.id];
+    for (const session of workspace.sessions) if (Object.hasOwn(states, session.id)) Object.assign(session, states[session.id]);
     renderSessionStatuses();
   } catch {} finally { activityTimer = setTimeout(refreshActivities, 1200); }
 }
+async function acknowledgeVisibleCompletion() {
+  const viewed = viewedCompletion;
+  if (acknowledgingCompletion || !viewed || viewed.id !== selectedSession || renderedSessionID !== selectedSession
+      || document.hidden || !document.hasFocus() || $('dialog[open]')) return;
+  const session = workspace.sessions.find(session => session.id === viewed.id);
+  if (!session?.unread || session.activity !== 'done' || session.completionVersion !== viewed.version) return;
+  acknowledgingCompletion = true;
+  try {
+    const state = await api.markSessionRead(viewed.id, viewed.version);
+    if (state.completionVersion >= (session.completionVersion || 0)) Object.assign(session, state);
+    renderSessionStatuses();
+  } catch {} finally { acknowledgingCompletion = false; }
+}
+window.addEventListener('focus', acknowledgeVisibleCompletion);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) acknowledgeVisibleCompletion(); });
 function renderApprovalMode() {
   if (updatingApproval) return;
   const session = workspace.sessions.find(session => session.id === selectedSession);
@@ -569,6 +589,7 @@ function context(session) {
 async function selectSession(id) {
   saveSessionView();
   renderedSessionID = null;
+  viewedCompletion = null;
   escapeTap = null;
   clearTimeout(pollTimer);
   selectionVersion++;
@@ -1160,12 +1181,15 @@ async function poll(id, version) {
     if (selectedSession !== id || selectionVersion !== version) return;
     busy = state.status.type !== 'idle';
     const session = workspace.sessions.find(session => session.id === id);
-    if (session) session.activity = state.activity;
+    if (session) Object.assign(session, {activity:state.activity, unread:state.unread === true, completionVersion:state.completionVersion || 0});
     renderSessionStatuses();
     $('#status').textContent = state.permissions.length || state.questions.length ? 'Needs your response' : busy ? 'Working' : 'Ready';
     const signature = JSON.stringify([state.messages, busy]);
     if (signature !== stateSignature) { renderMessages(state.messages); stateSignature = signature; }
     refreshActivityDurations();
+    viewedCompletion = {id, version:state.completionVersion || 0};
+    await acknowledgeVisibleCompletion();
+    if (selectedSession !== id || selectionVersion !== version) return;
     const permissions = session?.autoApprove === true ? [] : state.permissions;
     const requests = JSON.stringify([permissions, state.questions]);
     if (requests !== requestSignature) { renderRequests(permissions, state.questions, id); requestSignature = requests; }
@@ -1572,6 +1596,7 @@ $('#stop').onclick = () => run(async () => {
 function clearConversation() {
   saveSessionView();
   renderedSessionID = null;
+  viewedCompletion = null;
   escapeTap = null;
   clearTimeout(pollTimer);
   selectionVersion++;
