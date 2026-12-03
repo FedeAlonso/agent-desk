@@ -33,6 +33,6 @@ For documentation changes, check local links and image paths. For interface chan
 
 ## Open a pull request
 
-Explain the problem, what changes for the user, and how you checked it. Link the related issue when there is one. Mention any platform behavior you could not verify.
+Explain the problem, what changes for the user, and how you checked it. Link the related issue when there is one. Mention any platform behavior you could not verify. Include screenshots of the functionality in the PR description, using sample data; show before and after when it helps explain the change.
 
 The desktop integration is currently tested on macOS Apple Silicon with OpenCode 2.3.0. Other platform contributions are welcome; distinguish building a package from verifying it on the target operating system.
