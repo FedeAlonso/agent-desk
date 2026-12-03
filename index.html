@@ -52,9 +52,10 @@
       <header><div><div class="eyebrow">DISCUSSION ROOM</div><h1 id="room-title"></h1></div><div class="room-actions"><span id="room-status" class="badge"></span><button id="room-import" class="quiet">Refresh context…</button><button id="room-export" class="quiet">Send to original…</button><button id="room-delete" class="quiet danger">Delete</button></div></header>
       <div id="room-members" aria-label="Participants"></div>
       <div id="room-messages" aria-label="Discussion messages" aria-live="polite"></div>
-      <form id="room-composer"><div class="room-recipient"><label for="room-target">Ask</label><select id="room-target"><option value="all">Everyone</option></select><span class="muted">One response per participant · use @ to mention</span></div>
+      <section id="room-requests" aria-label="Discussion participant requests" aria-live="polite"></section>
+      <form id="room-composer"><div class="room-recipient"><label for="room-target">Ask</label><select id="room-target"><option value="all">Everyone</option></select><span class="muted">Parallel responses · use @ to mention</span></div>
         <div class="room-prompt-wrap"><textarea id="room-prompt" rows="3" required maxlength="12000" placeholder="Ask a question, or type @alice…" aria-label="Discussion question" aria-autocomplete="list" aria-controls="room-mentions" aria-expanded="false"></textarea><div id="room-mentions" role="listbox" aria-label="Mention a participant" hidden></div></div>
-        <div class="composer-bottom"><span class="muted">Discussion only · no tools or file changes</span><button id="room-stop" type="button" class="quiet" hidden>■ Stop round</button><button id="room-send" type="submit" class="primary">Ask ↑</button></div>
+        <div class="composer-bottom"><span class="muted">Research tools · shell and MCP may require approval</span><button id="room-stop" type="button" class="quiet" hidden>■ Stop round</button><button id="room-send" type="submit" class="primary">Ask ↑</button></div>
       </form>
     </section>
   </main>
@@ -72,7 +73,8 @@
     <p id="room-sync-help" class="muted"></p><label for="room-sync-text">Review context</label><textarea id="room-sync-text" rows="10" required maxlength="90000"></textarea>
     <p id="room-sync-error" role="alert" hidden></p><div class="dialog-footer"><button id="cancel-room-sync" type="button" class="quiet">Cancel</button><button id="confirm-room-sync" type="submit" class="primary">Share context</button></div>
   </form></dialog>
-  <dialog id="room-delete-dialog"><h2>Delete discussion room?</h2><p>The room and its participant copies will be deleted. Original sessions and workspace files are kept.</p><div class="dialog-footer"><button id="cancel-room-delete" class="quiet">Cancel</button><button id="confirm-room-delete" class="danger-button">Delete room</button></div></dialog>
+  <div id="room-context-menu" popover="auto" role="menu" aria-label="Discussion room options"><button id="room-context-delete" type="button" role="menuitem" tabindex="-1" class="danger">× Delete room…</button></div>
+  <dialog id="room-delete-dialog"><h2 id="room-delete-title">Delete discussion room?</h2><p>The room and its participant copies will be deleted. Original sessions and workspace files are kept.</p><div class="dialog-footer"><button id="cancel-room-delete" class="quiet">Cancel</button><button id="confirm-room-delete" class="danger-button">Delete room</button></div></dialog>
   <dialog id="integrations-dialog" aria-labelledby="integrations-title">
     <div class="dialog-header"><div><div class="eyebrow">SESSION INTEGRATIONS</div><h2 id="integrations-title">MCPs &amp; plugins</h2></div><button id="close-integrations" class="icon" aria-label="Close">×</button></div>
     <p class="muted">Effective configuration for the selected session, including inherited OpenCode settings. Automatically refreshed every 5 seconds.</p>

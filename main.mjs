@@ -376,7 +376,7 @@ else {
       }
     });
     handle('create-room', (title, members) => discussions.create(title, members));
-    handle('room-state', id => discussions.room(id));
+    handle('room-state', id => discussions.state(id));
     handle('room-activities', () => discussions.summaries());
     handle('ask-room', (id, text, target) => discussions.ask(id, text, target));
     handle('stop-room', id => discussions.stop(id));
