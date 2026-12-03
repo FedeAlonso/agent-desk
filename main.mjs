@@ -7,6 +7,8 @@ import { sessionActivity, approveSessionPermissions, activitySnapshot, updateAct
 import { getHarnessOptions, validateSelection, parseModel } from './harness.mjs';
 import { resolveMessageLink, sharedMessage, droppedFilePaths, Store, Runtime, agentConfig, integrationSummary, readAgentFile, readContextFolder, readContextInstructions, readExtraContextFiles, sessionProfile, sessionTitle, effectiveConfiguration, validateConfigFile, discoverConfigFiles } from './core.mjs';
 
+import { DiscussionRooms } from './rooms.mjs';
+
 app.setName('Agent Desk');
 // Keep existing profiles and sessions in their original location after the rename.
 if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', path.join(app.getPath('appData'), 'OpenCode Desk'));
@@ -14,6 +16,7 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const runtimes = new Map();
 const deletingSessions = new Set();
 let store;
+let discussions;
 let window;
 let quitting = false;
 let awakeBlocker = null;
@@ -140,7 +143,7 @@ else {
       if (!enabled) releaseKeepAwake();
       return keepAwakeActive();
     });
-    handle('workspace', async () => ({ ...store.data, configSources: await discoverConfigFiles(store.data.settings, store.data.profiles, store.data.sessions), dataDirectory: store.directory, appVersion: app.getVersion(), keepAwake: keepAwakeActive() }));
+    handle('workspace', async () => ({ ...store.data, sessions:store.data.sessions.filter(session => !session.discussionRoomID), rooms:discussions.summaries(), configSources: await discoverConfigFiles(store.data.settings, store.data.profiles, store.data.sessions), dataDirectory: store.directory, appVersion: app.getVersion(), keepAwake: keepAwakeActive() }));
     handle('open-message-link', async (id, target) => {
       const link = await resolveMessageLink(target, store.session(id).directory);
       if (link.url) await shell.openExternal(link.url);
@@ -326,7 +329,7 @@ else {
         await engine.request(`/session/${encodeURIComponent(session.nativeID)}/command`, { method: 'POST', timeout: 180000,
           body: { agent: selected.agent, model: selected.model, ...(selected.variant ? { variant: selected.variant } : {}), command: command[1], arguments: command[2] || '' } });
       } else {
-        const profilePrompt = agentConfig(sessionProfile(session)).agent.desk.prompt;
+        const profilePrompt = agentConfig(sessionProfile(session)).agent[session.profile.discussion ? 'discussion' : 'desk'].prompt;
         await engine.request(`/session/${encodeURIComponent(session.nativeID)}/prompt_async`, {
           method: 'POST', body: { agent: selected.agent, model,
             ...(selected.variant ? { variant: selected.variant } : {}),
@@ -339,6 +342,47 @@ else {
       await store.save();
       return { queued: working };
     }
+    discussions = new DiscussionRooms(store, {
+      fork: async (source, roomID, member) => {
+        await assertIdle(source);
+        const options = await sessionOptions(source);
+        const history = await runtime(source).request(`/session/${encodeURIComponent(source.nativeID)}/message`);
+        const native = history.length
+          ? await runtime(source).request(`/session/${encodeURIComponent(source.nativeID)}/fork`, {method:'POST', body:{}})
+          : await runtime(source).request('/session', {method:'POST', body:{title:`Discussion participant: ${member.name}`}});
+        const now = new Date().toISOString();
+        return {...structuredClone(source), id:randomUUID(), nativeID:native.id, discussionRoomID:roomID,
+          profile:{...structuredClone(source.profile), discussion:true}, title:member.name, activity:'idle',
+          unread:false, completionVersion:0, autoApprove:false, archived:false, createdAt:now, updatedAt:now,
+          configFile:effectiveConfiguration(source, store.data.settings).file,
+          controls:{...options.selection, agent:'discussion'}};
+      },
+      state: readSessionState,
+      send: (session, text) => sendMessage(session.id, text),
+      deliver: async (source, text) => {
+        try { return await sendMessage(source.id, text); }
+        catch (error) { pendingTurns.delete(source.id); await markActivity(source, 'error'); throw error; }
+      },
+      stop: async session => {
+        await runtime(session).request(`/session/${encodeURIComponent(session.nativeID)}/abort`, {method:'POST', body:{}});
+        pendingTurns.delete(session.id);
+        await markActivity(session, 'interrupted');
+      },
+      remove: async session => {
+        const engine = runtime(session);
+        try { await engine.request(`/session/${encodeURIComponent(session.nativeID)}`, {method:'DELETE'}); }
+        catch (error) { if (error.status !== 404) throw error; }
+        await engine.stop(); runtimes.delete(session.id); pendingTurns.delete(session.id);
+      }
+    });
+    handle('create-room', (title, members) => discussions.create(title, members));
+    handle('room-state', id => discussions.room(id));
+    handle('room-activities', () => discussions.summaries());
+    handle('ask-room', (id, text, target) => discussions.ask(id, text, target));
+    handle('stop-room', id => discussions.stop(id));
+    handle('preview-room-sync', (...args) => discussions.preview(...args));
+    handle('sync-room', (...args) => discussions.sync(...args));
+    handle('delete-room', id => discussions.remove(id));
     handle('send-message', sendMessage);
     handle('share-message', async (sourceID, messageID, targetID, text, instruction) => {
       const source = store.session(sourceID);

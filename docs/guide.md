@@ -205,6 +205,10 @@ A small blue dot beside a session title marks a completed run whose conversation
 
 Unread markers survive app restarts. Existing completed sessions start without a new unread marker, and forks do not inherit their source’s unread state. Running, waiting, failed, and interrupted sessions continue to use their existing status indicators.
 
+## Discussion rooms
+
+Bring 2–8 sessions into a shared discussion using private forks, editable nicks, participant colors and @ mentions. Review selected context before explicitly sending it to the originals or importing their updates. See the [discussion room guide](discussion-rooms.md) for setup, sync behavior and limits.
+
 ## Conversation layout
 
 Consecutive assistant messages from the same agent, provider and model share one response block and one attribution header. Each tool action remains individually expandable, with its own inputs, output, status and errors. A user message or a change of agent/model starts a new block. Unattributed error messages remain attached to the preceding response when available.

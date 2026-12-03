@@ -1,5 +1,6 @@
 const $ = selector => document.querySelector(selector);
 const api = window.desk;
+let roomLinkSession = null;
 function renderThemeToggle() {
   const light = document.documentElement.dataset.theme === 'light';
   const label = light ? 'Switch to dark theme' : 'Switch to light theme';
@@ -101,6 +102,7 @@ async function refresh() {
   document.title = `Agent Desk ${workspace.appVersion}`;
   if (!workspace.profiles.some(p => p.id === selectedProfile)) selectedProfile = workspace.profiles[0]?.id || null;
   renderSidebar();
+  if (typeof renderRoomList === 'function') renderRoomList();
   renderApprovalMode();
 }
 function sidebarPreference(kind) {
@@ -270,7 +272,9 @@ function renderSessionStatuses() {
 async function refreshActivities() {
   clearTimeout(activityTimer);
   try {
-    const states = await api.sessionActivities();
+    const [states, rooms] = await Promise.all([api.sessionActivities(), api.roomActivities()]);
+    workspace.rooms = rooms;
+    renderRoomList();
     for (const session of workspace.sessions) if (Object.hasOwn(states, session.id)) Object.assign(session, states[session.id]);
     renderSessionStatuses();
   } catch {} finally { activityTimer = setTimeout(refreshActivities, 1200); }
@@ -587,6 +591,7 @@ function context(session) {
     element('h4', 'OPENCODE SESSION'), element('p', session.nativeID, 'repo'));
 }
 async function selectSession(id) {
+  exitRoomView();
   saveSessionView();
   renderedSessionID = null;
   viewedCompletion = null;
@@ -655,8 +660,15 @@ async function openSourceMessage(source) {
   setTimeout(() => entry.classList.remove('source-message-highlight'), 2000);
   updateConversationDate();
 }
+function discussionRoomLink(target) { return /^agent-desk:\/\/room\/([a-z0-9-]+)$/i.exec(target); }
 function bindMessageLink(link, target) {
   target = target.trim();
+  const roomLink = discussionRoomLink(target);
+  if (roomLink) {
+    link.href = '#'; link.title = 'Open discussion room in Agent Desk';
+    link.onclick = event => { event.preventDefault(); run(async () => { await refresh(); if (!workspace.rooms.some(room => room.id === roomLink[1])) throw new Error('The discussion room was deleted. The shared context is still available.'); await selectRoom(roomLink[1]); }); };
+    return;
+  }
   const source = sessionMessageLink(target);
   if (source) {
     link.href = '#'; link.title = 'Open the original message in Agent Desk';
@@ -669,7 +681,7 @@ function bindMessageLink(link, target) {
   }
   link.href = /^https?:\/\//i.test(target) ? target : '#';
   link.title = `Open ${target} (⌘/Ctrl + click)`;
-  const id = selectedSession;
+  const id = selectedSession || roomLinkSession;
   link.onclick = event => {
     event.preventDefault();
     if (window.getSelection()?.toString() && !event.metaKey && !event.ctrlKey) return;
@@ -738,7 +750,7 @@ function linkedText(tag, text, className, plain = false, literal = false) {
     const web = /^https?:\/\//i.test(target);
     const local = !/^[a-z][a-z0-9+.-]*:/i.test(target) || /^(?:file:|[a-z]:[\\/])/i.test(target);
     const file = /^(?:file:|[~./\\]|[a-z]:[\\/])/i.test(target) || /[\\/].*\.[a-z0-9]+(?::\d+(?::\d+)?)?$/i.test(target) || /^[^\n]+\.(?:md|html?|pdf|txt|json|ya?ml|csv|png|jpe?g|svg|log|mjs|cjs|jsx?|tsx?|py|go|rs|java|css|toml|xml|sql|zip|xlsx|docx)$/i.test(target);
-    if (web || (markdown && sessionMessageLink(target)) || (local && (markdown || file))) {
+    if (web || (markdown && (sessionMessageLink(target) || discussionRoomLink(target))) || (local && (markdown || file))) {
       const link = element('a', literal ? match[0].slice(0, match[0].length - suffix.length) : markdown ? match[1] : target);
       bindMessageLink(link, target);
       node.append(link, document.createTextNode(suffix));
