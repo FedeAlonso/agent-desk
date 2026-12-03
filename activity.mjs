@@ -1,3 +1,23 @@
+export function activitySnapshot(session) {
+  return { activity:session.activity || 'idle', unread:session.activity === 'done' && session.unread === true,
+    completionVersion:session.completionVersion || 0 };
+}
+
+export function updateActivity(session, activity) {
+  if (session.activity === activity) return false;
+  if (activity === 'done') session.completionVersion = (session.completionVersion || 0) + 1;
+  session.unread = activity === 'done';
+  session.activity = activity;
+  return true;
+}
+
+export function acknowledgeCompletion(session, version) {
+  if (!Number.isSafeInteger(version) || version < 0) throw new Error('Invalid completion version.');
+  if (!session.unread || version !== (session.completionVersion || 0)) return false;
+  session.unread = false;
+  return true;
+}
+
 export function sessionActivity({ messages = [], status = { type: 'idle' }, permissions = [], questions = [], native = {} }, pendingAt = 0) {
   if (permissions.length || questions.length) return 'waiting';
   if (status.type !== 'idle') return 'working';

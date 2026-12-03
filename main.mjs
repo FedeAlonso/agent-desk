@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { sessionActivity, approveSessionPermissions } from './activity.mjs';
+import { sessionActivity, approveSessionPermissions, activitySnapshot, updateActivity, acknowledgeCompletion } from './activity.mjs';
 import { getHarnessOptions, validateSelection, parseModel } from './harness.mjs';
 import { resolveMessageLink, sharedMessage, droppedFilePaths, Store, Runtime, agentConfig, integrationSummary, readAgentFile, readContextFolder, readContextInstructions, readExtraContextFiles, sessionProfile, sessionTitle, effectiveConfiguration, validateConfigFile, discoverConfigFiles } from './core.mjs';
 
@@ -39,7 +39,7 @@ function runtime(session) {
 
 async function markActivity(session, activity) {
   if (session.activity === activity || !store.data.sessions.some(item => item.id === session.id)) return;
-  session.activity = activity;
+  updateActivity(session, activity);
   await store.save();
 }
 function readSessionState(session) {
@@ -62,8 +62,8 @@ function readSessionState(session) {
     for (const message of messages) {
       for (const time of Object.values(message.info.time || {})) if (typeof time === 'number' && Number.isFinite(time)) latest = Math.max(latest, time);
     }
-    const changed = session.activity !== state.activity || latest > previous;
-    session.activity = state.activity;
+    const changed = updateActivity(session, state.activity) || latest > previous;
+    Object.assign(state, activitySnapshot(session));
     if (latest > previous) session.updatedAt = new Date(latest).toISOString();
     if (changed && store.data.sessions.some(item => item.id === session.id)) await store.save();
     return state;
@@ -204,7 +204,7 @@ else {
       const title = sessionTitle(name);
       const now = new Date().toISOString();
       const session = { id: randomUUID(), title, profile, extraContext, directory: profile.contextDirectory || profile.repositories[0],
-        createdAt: now, updatedAt: now, autoApprove, activity: 'idle', archived: false, nativeID: null, harnessVersion: null };
+        createdAt: now, updatedAt: now, autoApprove, activity: 'idle', unread: false, completionVersion: 0, archived: false, nativeID: null, harnessVersion: null };
       if (!session.directory) {
         session.directory = path.join(store.directory, 'sessions', session.id);
         await mkdir(session.directory, { recursive: true, mode: 0o700 });
@@ -223,7 +223,15 @@ else {
       } catch (error) { await engine.stop(); runtimes.delete(session.id); throw error; }
     });
     handle('session-state', id => readSessionState(store.session(id)));
-    handle('session-activities', () => Object.fromEntries(store.data.sessions.map(session => [session.id, session.activity || 'idle'])));
+    handle('session-activities', () => Object.fromEntries(store.data.sessions.map(session => [session.id, activitySnapshot(session)])));
+    handle('mark-session-read', async (id, version) => {
+      const session = store.session(id);
+      if (!window.isFocused() || window.isMinimized() || !window.isVisible()) return activitySnapshot(session);
+      if (acknowledgeCompletion(session, version)) {
+        try { await store.save(); } catch (error) { session.unread = true; throw error; }
+      }
+      return activitySnapshot(session);
+    });
     handle('set-auto-approve', async (id, enabled) => {
       if (typeof enabled !== 'boolean') throw new Error('Choose an approval mode.');
       const session = store.session(id);
@@ -283,7 +291,7 @@ else {
         const native = await runtime(session).request(`/session/${encodeURIComponent(session.nativeID)}/fork`, { method: 'POST', body: {} });
         const createdAt = new Date().toISOString();
         const fork = { ...structuredClone(session), id: randomUUID(), nativeID: native.id,
-          title: forkTitle, createdAt, updatedAt: createdAt, activity: 'idle', archived: false };
+          title: forkTitle, createdAt, updatedAt: createdAt, activity: session.activity, unread: false, completionVersion: 0, archived: false };
         await runtime(session).request(`/session/${encodeURIComponent(native.id)}`, { method: 'PATCH', body: { title: fork.title } });
         store.data.sessions.unshift(fork);
         await store.save();

@@ -199,6 +199,12 @@ The content is snapshotted when you start the session and supplied alongside the
 Session rows show an accessible status marker: yellow warning for permission requests or questions, spinning indicator while working, green check for completion, red cross for errors, a neutral pause for interruption, or a neutral dot before work starts. Live running sessions are monitored even when another session is selected. Completed/error markers are saved; previously active sessions are shown as stopped when the app restarts. Historical sessions are not automatically started just to inspect their status; opening them refreshes their live state.
 
 
+## Unread session completions
+
+A small blue dot beside a session title marks a completed run whose conversation has not been opened since it finished. The green completion check stays visible. Open that session to clear the dot. If its conversation is already visible in a focused app window when it completes, it is marked read automatically. A minimized or unfocused window does not mark completions read.
+
+Unread markers survive app restarts. Existing completed sessions start without a new unread marker, and forks do not inherit their source’s unread state. Running, waiting, failed, and interrupted sessions continue to use their existing status indicators.
+
 ## Conversation layout
 
 Consecutive assistant messages from the same agent, provider and model share one response block and one attribution header. Each tool action remains individually expandable, with its own inputs, output, status and errors. A user message or a change of agent/model starts a new block. Unattributed error messages remain attached to the preceding response when available.

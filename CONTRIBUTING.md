@@ -7,7 +7,7 @@ Bug fixes, documentation, accessibility improvements, and focused UI changes are
 1. Fork the repository and clone your fork.
 2. Install Node.js 22.12 or newer (Node.js 24 LTS is recommended), Git, and a configured OpenCode installation.
 3. Run `npm ci`, then `npm start` from the repository root.
-4. Create a branch for your change.
+4. Create a feature branch for your change, using `feat/<short-name>` (for example, `feat/unread_tip`). Keep `main` unchanged until the change has been validated and approved for merging.
 
 See the [user guide](docs/guide.md#getting-started) for provider configuration and troubleshooting. Your own provider may charge for model usage.
 
