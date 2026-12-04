@@ -39,7 +39,7 @@ export class Store {
       if (!Array.isArray(data.rooms)) throw new Error('Unsupported discussion room format.');
       for (const room of data.rooms) if (room.status === 'working') {
         room.status = 'interrupted';
-        for (const entry of room.messages) if (entry.status === 'working') entry.status = 'interrupted';
+        for (const entry of room.messages) if (['working','waiting'].includes(entry.status)) entry.status = 'interrupted';
       }
       this.data = data;
       for (const profile of data.profiles) if (!profile.createdAt) {
@@ -151,14 +151,10 @@ export class Store {
 }
 
 export function agentConfig(profile) {
-  if (profile.discussion) return {
-    ...(profile.model ? {model:profile.model} : {}), default_agent:'discussion', mcp:{},
-    agent:{discussion:{description:'Discussion participant', mode:'primary', steps:1, prompt:profile.instructions + '\n\nDiscuss only. No tools, delegation, file changes or external actions.', permission:{'*':'deny',skill:'deny'}}}
-  };
   const repositories = profile.repositories || [];
   const external = { '*': 'ask' };
   for (const directory of [...repositories, profile.contextDirectory].filter(Boolean)) external[`${directory}/*`] = 'allow';
-  return {
+  const config = {
     ...(profile.model ? { model: profile.model } : {}),
     default_agent: 'desk',
     mcp: profile.mcp,
@@ -172,6 +168,13 @@ export function agentConfig(profile) {
     plan: { permission: { '*': 'ask', read: { '*': 'allow', '*.env': 'ask', '*.env.*': 'ask', '*.env.example': 'allow' }, glob: 'allow', grep: 'allow', question: 'allow', edit: 'deny', task: 'deny', external_directory: external } },
     },
   };
+  if (profile.discussion) {
+    config.default_agent = 'discussion';
+    config.agent = {discussion:{description:'Discussion researcher', mode:'primary',
+      prompt:config.agent.desk.prompt + '\n\nResearch the user’s question using available evidence and tools. Report current findings with sources. Do not edit files, delegate, or make external changes. Ask for approval when a tool requires it.',
+      permission:{...config.agent.plan.permission, webfetch:'allow', websearch:'allow', skill:'allow'}}};
+  }
+  return config;
 }
 
 export async function readAgentFile(filename) {

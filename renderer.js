@@ -1116,14 +1116,13 @@ $('#share-form').onsubmit = async event => {
 };
 $('#open-shared-session').onclick = () => run(async () => { $('#shared-toast').hidePopover(); await refresh(); if (!workspace.sessions.some(session => session.id === sharedDestination)) throw new Error('The destination session has been deleted.'); await selectSession(sharedDestination); });
 $('#dismiss-shared-toast').onclick = () => $('#shared-toast').hidePopover();
-function renderRequests(permissions, questions, id) {
-  const container = $('#requests');
+function renderRequests(permissions, questions, id, container = $('#requests'), onReply = () => { requestSignature = ''; }, allowAlways = true) {
   container.replaceChildren();
   for (const permission of permissions) {
     const card = element('div', undefined, 'request');
     card.append(element('strong', 'Approval required'), element('p', permission.permission), element('pre', permission.patterns.join('\n')));
     const choices = [['Allow once', 'once']];
-    if (permission.always?.length) {
+    if (allowAlways && permission.always?.length) {
       const details = element('details');
       details.append(element('summary', 'Patterns covered by “Allow matching actions”'), element('pre', permission.always.join('\n')),
         element('p', permission.durable ? 'OpenCode saves these approvals for this project, including after a restart. New patterns still ask.' : 'OpenCode will approve these patterns for the current OpenCode session. New patterns still ask; approvals may need to be renewed after a restart.', 'muted'));
@@ -1137,7 +1136,7 @@ function renderRequests(permissions, questions, id) {
         buttons.forEach(button => { button.disabled = true; });
         try {
           await api.replyPermission(id, permission.id, reply);
-          requestSignature = '';
+          onReply();
         } finally { buttons.forEach(button => { button.disabled = false; }); }
       }, reply === 'once' ? 'primary' : 'quiet'));
     }
@@ -1179,7 +1178,7 @@ function renderRequests(permissions, questions, id) {
         });
         if (answers.some(answer => !answer.length)) throw new Error('Answer all questions.');
         await api.replyQuestion(id, request.id, answers);
-        requestSignature = '';
+        onReply();
       });
     });
     container.append(form);

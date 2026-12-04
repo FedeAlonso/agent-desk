@@ -37,8 +37,16 @@ test('shared transcripts include only selected public text, never reasoning or t
   const messages = [{info:{role:'assistant'},parts:[{type:'reasoning',text:'SECRET'},{type:'tool',text:'SECRET'},{type:'text',text:'Public answer'}]}, {info:{role:'user',queued:true},parts:[{type:'text',text:'Queued'}]}];
   assert.equal(conversationText(messages),'Agent: Public answer');
   assert.match(recentContext('a'.repeat(70000)),/Earlier context omitted/);
-  assert.equal(agentConfig({discussion:true,instructions:'Context'}).agent.discussion.steps,1);
-  assert.deepEqual(agentConfig({discussion:true,instructions:'Context'}).agent.discussion.permission,{'*':'deny',skill:'deny'});
+  const research=agentConfig({discussion:true,instructions:'Context',repositories:['/research-repo'],mcp:{jira:{type:'remote',url:'https://example.test/mcp'}}});
+  assert.equal(research.agent.discussion.steps,undefined);
+  assert.equal(research.agent.discussion.permission.webfetch,'allow');
+  assert.equal(research.agent.discussion.permission.read['*.env'],'ask');
+  assert.equal(research.agent.discussion.permission['*'],'ask');
+  assert.equal(research.agent.discussion.permission.edit,'deny');
+  assert.equal(research.agent.discussion.permission.task,'deny');
+  assert(research.mcp.jira);
+  assert.match(research.agent.discussion.prompt,/research-repo/);
+  assert.equal(research.agent.discussion.permission.external_directory['/research-repo/*'],'allow');
 });
 
 async function fixture() {
@@ -55,12 +63,12 @@ async function fixture() {
   return {store,states,prompts,sent,removed,actions,rooms:new DiscussionRooms(store,actions)};
 }
 
-test('a round is bounded, later speakers see earlier views, and originals change only on explicit export', async () => {
+test('a parallel round uses an independent snapshot and originals change only on explicit export', async () => {
   const f=await fixture(); const room=await f.rooms.create('Release planning',[{sourceID:'s1'},{sourceID:'s2'}]);
   assert.equal(f.store.data.sessions.filter(s=>s.discussionRoomID).length,2);
   await f.rooms.ask(room.id,'Compare the options'); await f.rooms.running.get(room.id)?.promise;
   assert.equal(room.status,'done'); assert.equal(f.prompts.length,2);
-  assert.match(f.prompts[1].text,/Opinion copy-s1/); assert.equal(f.sent.length,0);
+  assert(!f.prompts[1].text.includes('Opinion copy-s1')); assert.equal(f.sent.length,0);
   const selected=room.messages.find(entry=>entry.role==='assistant');
   const preview=await f.rooms.preview(room.id,room.members[0].id,'export',[selected.id]);
   assert(!preview.includes('Compare the options'));
@@ -70,7 +78,7 @@ test('a round is bounded, later speakers see earlier views, and originals change
   await f.rooms.sync(room.id,room.members[1].id,'import',imported);
   assert.equal(room.messages.at(-1).role,'context');
   await f.rooms.ask(room.id,'@bob what changed?'); await f.rooms.running.get(room.id)?.promise;
-  assert.equal(f.prompts.length,3); assert.match(f.prompts.at(-1).text,/Fresh source context/);
+  assert.equal(f.prompts.length,3); assert.match(f.prompts.at(-1).text,/Fresh source context/); assert.match(f.prompts.at(-1).text,/Opinion copy-s1/);
   await f.rooms.ask(room.id,'@bob summarize the decision'); await f.rooms.running.get(room.id)?.promise;
   assert.equal(f.prompts.at(-1).text.includes('Compare the options'),false);
   const reopened=new Store(f.store.directory); await reopened.load(); assert.equal(reopened.data.rooms[0].members[0].name,'alice');
@@ -78,21 +86,22 @@ test('a round is bounded, later speakers see earlier views, and originals change
   assert.equal(f.store.data.sessions.filter(s=>!s.discussionRoomID).length,3);
 });
 
-test('failure in one participant does not suppress the other; stop prevents later participants from starting', async () => {
+test('failure in one participant does not suppress the other; stop interrupts every active participant', async () => {
   const f=await fixture(); const room=await f.rooms.create('Failure handling',[{sourceID:'s1'},{sourceID:'s2'}]);
   const original=f.actions.send; f.actions.send=async(session,text)=>{if(session.id==='copy-s1')throw new Error('Provider failed');return original(session,text);};
   await f.rooms.ask(room.id,'Compare'); await f.rooms.running.get(room.id)?.promise;
   assert.equal(room.status,'error'); assert.equal(room.messages[1].error,'Provider failed'); assert.equal(room.messages[2].status,'done');
-  let release, started;
-  const ready=new Promise(resolve=>started=resolve);
-  f.actions.send=async()=>{started();await new Promise(resolve=>release=resolve);};
-  let stopCalls=0;
-  f.actions.stop=async()=>{stopCalls++;release?.();};
-  await f.rooms.ask(room.id,'Another round'); await ready;
+  const releases=new Map(), stopped=[];
+  let ready; const allStarted=new Promise(resolve=>ready=resolve);
+  f.actions.send=async session=>{await new Promise(resolve=>{releases.set(session.id,resolve);if(releases.size===2)ready();});};
+  f.actions.stop=async session=>{stopped.push(session.id);releases.get(session.id)?.();};
+  await f.rooms.ask(room.id,'Another round'); await allStarted;
   await assert.rejects(f.rooms.ask(room.id,'Concurrent round'),/finish/);
   await assert.rejects(f.rooms.remove(room.id),/Stop/);
-  await f.rooms.stop(room.id); assert.equal(room.status,'interrupted'); assert.equal(stopCalls,2);
-  assert.equal(room.messages.at(-1).memberID,room.members[0].id);
+  await f.rooms.stop(room.id); assert.equal(room.status,'interrupted');
+  assert(stopped.includes('copy-s1') && stopped.includes('copy-s2'));
+  assert(room.messages.slice(-2).every(entry=>entry.status==='interrupted'));
+
 });
 
 test('startup interrupts unfinished rooms and creation failure cleans up private copies', async () => {
@@ -120,4 +129,34 @@ test('large imported context cannot push the current question out of a participa
   assert.match(prompt,/Current room question: What should we release\?/);
   assert.match(prompt,/Earlier context omitted/);
   assert(prompt.length<100000);
+});
+
+
+test('all participants start before any reply completes and use the exact same pre-round snapshot', {timeout:3000}, async () => {
+  const f=await fixture(); const room=await f.rooms.create('Parallel proof',[{sourceID:'s1'},{sourceID:'s2'}]);
+  const releases=new Map();let ready;const started=new Promise(resolve=>ready=resolve);
+  const send=f.actions.send;
+  f.actions.send=async(session,text)=>{await new Promise(resolve=>{releases.set(session.id,resolve);if(releases.size===2)ready();});await send(session,text);};
+  await f.rooms.ask(room.id,'Independent opinions');await started;
+  assert.equal(room.messages.filter(entry=>entry.status==='working').length,2);
+  await f.rooms.sync(room.id,room.members[0].id,'import','CONTEXT_ADDED_DURING_ROUND');
+  for(const release of releases.values())release();
+  await f.rooms.running.get(room.id)?.promise;
+  assert(f.prompts.every(prompt=>!prompt.text.includes('CONTEXT_ADDED_DURING_ROUND') && !prompt.text.includes('Opinion copy-')));
+  f.actions.send=send;
+  await f.rooms.ask(room.id,'Compare the previous views');await f.rooms.running.get(room.id)?.promise;
+  assert(f.prompts.slice(-2).every(prompt=>prompt.text.includes('CONTEXT_ADDED_DURING_ROUND') && prompt.text.includes('Opinion copy-s1') && prompt.text.includes('Opinion copy-s2')));
+});
+
+test('a tool approval stays attached to its participant while another finishes independently', {timeout:3000}, async t => {
+  const f=await fixture();const room=await f.rooms.create('Research approval',[{sourceID:'s1'},{sourceID:'s2'}]);const send=f.actions.send;
+  t.after(()=>f.rooms.stop(room.id));
+  f.actions.send=async(session,text)=>{if(session.id==='copy-s1')f.states.set(session.id,{activity:'waiting',messages:[],permissions:[{id:'approval',sessionID:'native-s1',patterns:['curl https://example.test']}],questions:[]});else await send(session,text);};
+  await f.rooms.ask(room.id,'Check live evidence');
+  for(let n=0;n<100&&(!f.rooms.state(room.id).requests.length || room.messages[2]?.status!=='done');n++)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(f.rooms.state(room.id).requests[0].memberID,room.members[0].id);
+  assert.equal(room.messages[1].status,'waiting');assert.equal(room.messages[2].status,'done');assert.equal(f.rooms.summaries()[0].needsResponse,true);
+  f.states.set('copy-s1',{activity:'done',messages:[{info:{id:'researched',role:'assistant'},parts:[{type:'text',text:'Live evidence checked'}]}],permissions:[],questions:[]});
+  await f.rooms.running.get(room.id)?.promise;
+  assert.equal(room.status,'done');assert.deepEqual(f.rooms.state(room.id).requests,[]);
 });

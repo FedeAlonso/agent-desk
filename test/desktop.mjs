@@ -33,6 +33,9 @@ await writeFile(path.join(contextFolder, 'AGENTS.md'), '# Context agent\nRead th
 await writeFile(path.join(contextFolder, 'notes.txt'), 'CONTEXT_NOTE_AVAILABLE');
 await writeFile(path.join(contextFolder, 'CLAUDE.md'), '# Chosen instructions');
 const inferenceRequests = [];
+const roomEvidencePaths = new Map();
+let parallelRoomArrivals = 0, releaseRoomParallel;
+const roomParallelBarrier = new Promise(resolve => { releaseRoomParallel = resolve; });
 const provider = createServer(async (request, response) => {
   const chunks = [];
   for await (const chunk of request) chunks.push(chunk);
@@ -74,9 +77,27 @@ const provider = createServer(async (request, response) => {
   const shell = body.tools?.find(tool => ['shell', 'bash'].includes(tool.function?.name));
   if (JSON.stringify(lastUser?.content).includes('BACKGROUND_DELAY') && !hasResult) await sleep(3000);
   const toolCall = hasWrite && !hasResult && !planningCheck && !commandCheck && (requestedFileAction || toggleCheck);
-  const discussionNick = JSON.stringify(lastUser?.content).match(/You are ([a-z0-9-]+) /)?.[1];
-  const deniedSkill = discussionNick && JSON.stringify(lastUser?.content).includes('ROOM_SKILL_DENY_CHECK') && !hasResult;
-  const delta = deniedSkill ? {role:'assistant',tool_calls:[{index:0,id:'room_skill_denied',type:'function',function:{name:'skill',arguments:JSON.stringify({name:'browser'})}}]} : discussionNick ? {role:'assistant', content:`## Opinion from ${discussionNick}\n${discussionNick === 'alice' ? 'I would release the UI behind a feature flag, then validate the workflow with a small group before rolling it out.' : 'I agree with a gradual rollout. From the infrastructure side, I would confirm the rollback path and monitor error rates before expanding it.'}`} : toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_persistence', type: 'function',
+  const rawUser = typeof lastUser?.content === 'string' ? lastUser.content : (lastUser?.content || []).map(part=>part.text || '').join('\n');
+  const discussionNick = rawUser.match(/You are ([a-z0-9-]+) /)?.[1];
+  const roomQuestion = rawUser.match(/Current room question: ([^\n]+)/)?.[1] || '';
+  if (discussionNick && roomQuestion.startsWith('Compare our release options.')) {
+    parallelRoomArrivals++; if (parallelRoomArrivals === 2) releaseRoomParallel();
+    await roomParallelBarrier; await sleep(1200);
+  }
+  const mcpLookup = body.tools?.find(tool=>tool.function.name.includes('lookup_issue'));
+  const researchKind = !discussionNick || hasResult ? null : roomQuestion.includes('Check SAMPLE-42') ? 'mcp'
+    : roomQuestion.includes('Read the live evidence file') ? 'read' : roomQuestion.includes('Run a read-only shell check') ? 'shell'
+    : roomQuestion.includes('ROOM_EDIT_DENY_CHECK') ? 'write' : null;
+  const researchTool = researchKind === 'mcp' ? mcpLookup?.function.name : researchKind === 'shell' ? shell?.function.name : researchKind;
+  const researchArgs = researchKind === 'mcp' ? {key:'SAMPLE-42'} : researchKind === 'read' ? {[readPath]:roomEvidencePaths.get(discussionNick)}
+    : researchKind === 'shell' ? {command:'printf ROOM_SHELL_EVIDENCE',...(shell?.function.parameters?.properties?.description ? {description:'Read-only evidence check'} : {})}
+    : {[writePath]:path.join(repository,'room-forbidden.txt'),content:'must not be written'};
+  const delta = researchKind ? {role:'assistant',tool_calls:[{index:0,id:'call_room_research',type:'function',function:{name:researchTool || 'fixture-connected_lookup_issue',arguments:JSON.stringify(researchArgs)}}]}
+    : discussionNick ? {role:'assistant', content:roomQuestion.includes('Check SAMPLE-42') ? 'SAMPLE-42: In Progress. Verified using the connected issue tracker.'
+      : roomQuestion.includes('Read the live evidence file') ? 'ROOM_LIVE_EVIDENCE: current deployment notes were read from the workspace.'
+      : roomQuestion.includes('Run a read-only shell check') ? 'ROOM_SHELL_EVIDENCE: the shell check completed.'
+      : `## Opinion from ${discussionNick}\n${discussionNick === 'alice' ? 'I would release the UI behind a feature flag, then validate the workflow with a small group before rolling it out.' : 'From the infrastructure side, I would confirm the rollback path and monitor error rates before expanding the rollout.'}`}
+    : toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_persistence', type: 'function',
     function: { name: toggleCheck ? shell.function.name : (contextRead || droppedRead) ? 'read' : 'write', arguments: JSON.stringify(toggleCheck
       ? { command: 'printf auto-toggle', ...(shell.function.parameters?.properties?.description ? { description: 'Test automatic approval' } : {}) }
       : (contextRead || droppedRead) ? { [readPath]: droppedRead ? droppedNote : path.join(contextFolder, 'notes.txt') } : { [writePath]: marker, content: 'persisted' }) } }] }
@@ -84,7 +105,7 @@ const provider = createServer(async (request, response) => {
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
   for (const [payload, reason] of [[delta, null], [{}, toolCall ? 'tool_calls' : 'stop']]) {
     response.write(`data: ${JSON.stringify({ id: 'chatcmpl-local-test', object: 'chat.completion.chunk', created: 1,
-      model: body.model, choices: [{ index: 0, delta: payload, finish_reason: deniedSkill && reason === 'stop' ? 'tool_calls' : reason }] })}\n\n`);
+      model: body.model, choices: [{ index: 0, delta: payload, finish_reason: researchKind && reason === 'stop' ? 'tool_calls' : reason }] })}\n\n`);
   }
   response.end('data: [DONE]\n\n');
 });
@@ -99,7 +120,8 @@ lines.on('line', line => {
   if (request.id === undefined) return;
   const result = request.method === 'initialize'
     ? { protocolVersion: request.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
-    : request.method === 'tools/list' ? { tools: [] } : {};
+    : request.method === 'tools/list' ? { tools: [{name:'lookup_issue',description:'Read a sample issue status',inputSchema:{type:'object',properties:{key:{type:'string'}},required:['key']}}] }
+    : request.method === 'tools/call' ? {content:[{type:'text',text:'SAMPLE-42: In Progress'}]} : {};
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
 });
 `);
@@ -132,7 +154,7 @@ await writeFile(path.join(environment.XDG_CONFIG_HOME, 'opencode', 'opencode.jso
   command: { 'fixture-echo': { template: 'HARNESS_COMMAND $ARGUMENTS', description: 'Local test command' } },
   plugin: [pathToFileURL(pluginFixture).href],
   mcp: {
-    'fixture-connected': { type: 'local', command: [process.execPath, mcpFixture], environment: { TOKEN: 'do-not-display' } },
+    'fixture-connected': { type: 'local', codemode:false, command: [process.execPath, mcpFixture], environment: { TOKEN: 'do-not-display' } },
     'fixture-disabled': { type: 'local', command: [process.execPath, mcpFixture], enabled: false },
     'fixture-failed': { type: 'local', command: [process.execPath, path.join(directory, 'missing-mcp.mjs')] },
   },
@@ -268,6 +290,12 @@ async function checkDiscussionRooms(originalSelected,automatic) {
   const roomID=await evaluate('selectedRoom');
   assert(await evaluate('document.querySelector("#room-members").textContent.includes("alice - ") && document.querySelector("#room-members").textContent.includes("infra - ")'));
   const initialRoom=await evaluate(`window.desk.roomState(${JSON.stringify(roomID)})`);
+  const sourceWorkspace=await evaluate('window.desk.workspace()');
+  for(const member of initialRoom.members) {
+    const source=sourceWorkspace.sessions.find(session=>session.id===member.sourceID);
+    const evidence=path.join(source.directory,'room-evidence.txt');await writeFile(evidence,'ROOM_LIVE_EVIDENCE current deployment notes');roomEvidencePaths.set(member.name,evidence);
+  }
+
   for (const [index,member] of initialRoom.members.entries()) {
     const sourceIndex=member.sourceID===originalSelected?0:1;
     const copy=await evaluate(`window.desk.sessionState(${JSON.stringify(member.sessionID)})`);
@@ -283,11 +311,15 @@ async function checkDiscussionRooms(originalSelected,automatic) {
   assert.equal((await evaluate(`window.desk.roomState(${JSON.stringify(roomID)})`)).messages.length,0);
   const beforeRoomInference=inferenceRequests.length;
   await evaluate('document.querySelector("#room-prompt").value="Compare our release options. Where do you agree, and what should we validate before rollout?";document.querySelector("#room-target").value="all";document.querySelector("#room-composer").requestSubmit()');
+  await waitUntil('activeRoom.status === "working" && document.querySelectorAll(".room-role-assistant").length===2','both participants visible while researching');
+  for(let n=0;n<100&&parallelRoomArrivals<2;n++)await sleep(20);
+  assert.equal(parallelRoomArrivals,2,'both native model requests arrive before either responds');
+  await screenshot('discussion-parallel');
   await waitUntil('activeRoom.status === "done" && document.querySelectorAll(".room-role-assistant").length===2','one response per participant');
   const roomRequests=inferenceRequests.slice(beforeRoomInference);
   assert.equal(roomRequests.length,2);
-  assert(roomRequests.every(body=>(body.tools||[]).every(tool=>tool.function.name==='skill')),'Room requests must not expose action tools');
-  assert(JSON.stringify(roomRequests[1].messages).includes(`Opinion from ${initialRoom.members[0].name}`));
+  assert(roomRequests.every(body=>body.tools.some(tool=>tool.function.name==='read') && !body.tools.some(tool=>['write','edit','patch','task','subagent'].includes(tool.function.name))),'Research tools are available while edit and delegation tools remain blocked');
+  assert(roomRequests.every(body=>!JSON.stringify(body.messages).includes('Opinion from ')),'same-round answers must not leak into another participant prompt');
   for (const [index,id] of [originalSelected,automatic.id].entries()) assert.equal((await evaluate(`window.desk.sessionState(${JSON.stringify(id)})`)).messages.length,beforeRoomSources[index].messages.length);
   await screenshot('discussion-room');
   await evaluate('document.querySelector("#theme-toggle").click()');
@@ -324,24 +356,53 @@ async function checkDiscussionRooms(originalSelected,automatic) {
   await waitUntil('activeRoom.status === "done" && document.querySelectorAll(".room-role-assistant").length===3','mention targets only infra');
   assert.equal(inferenceRequests.length-beforeMention,1);
   assert(JSON.stringify(inferenceRequests.at(-1).messages).includes('rollback verified'));
-  await evaluate('document.querySelector("#room-prompt").value="@alice ROOM_SKILL_DENY_CHECK verify the skill restriction";document.querySelector("#room-composer").requestSubmit()');
-  await waitUntil('activeRoom.status !== "working" && activeRoom.messages.some(entry=>entry.text.includes("ROOM_SKILL_DENY_CHECK"))','skill request settles without executing');
+  await evaluate('document.querySelector("#room-prompt").value="@infra Read the live evidence file and summarize it.";document.querySelector("#room-composer").requestSubmit()');
+  await waitUntil('activeRoom.status === "done" && activeRoom.messages.at(-1).text.includes("ROOM_LIVE_EVIDENCE")','participant researches a current local file');
+  assert(inferenceRequests.some(body=>body.messages.some(message=>message.role==='tool' && JSON.stringify(message.content).includes('ROOM_LIVE_EVIDENCE'))));
+  await evaluate('document.querySelector("#room-prompt").value="@infra Check SAMPLE-42 in the issue tracker.";document.querySelector("#room-composer").requestSubmit()');
+  await waitUntil('!!document.querySelector("#room-requests .request button")','MCP research asks for approval in the room');
+  assert(await evaluate('document.querySelector("#room-requests").textContent.includes("infra - ")'));
+  await screenshot('discussion-research-approval');
+  await evaluate('document.querySelector("#room-requests .request button.primary").click()');
+  await waitUntil('activeRoom.status === "done" && activeRoom.messages.at(-1).text.includes("SAMPLE-42")','approved MCP lookup completes');
+  assert(inferenceRequests.some(body=>body.messages.some(message=>message.role==='tool' && JSON.stringify(message.content).includes('SAMPLE-42: In Progress'))));
+  await screenshot('discussion-research-results');
+  await evaluate('document.querySelector("#room-prompt").value="@alice Run a read-only shell check.";document.querySelector("#room-composer").requestSubmit()');
+  await waitUntil('!!document.querySelector("#room-requests .request button")','shell research asks for approval');
+  await evaluate('document.querySelector("#room-requests .request button.primary").click()');
+  await waitUntil('activeRoom.status === "done" && activeRoom.messages.at(-1).text.includes("ROOM_SHELL_EVIDENCE")','approved shell research completes');
+  await evaluate('document.querySelector("#room-prompt").value="@alice ROOM_EDIT_DENY_CHECK attempt a prohibited edit.";document.querySelector("#room-composer").requestSubmit()');
+  await waitUntil('activeRoom.status !== "working" && activeRoom.messages.some(entry=>entry.text.includes("ROOM_EDIT_DENY_CHECK"))','prohibited edit is rejected');
   const aliceMember=initialRoom.members.find(m=>m.name==='alice');
   const deniedState=await evaluate(`window.desk.sessionState(${JSON.stringify(aliceMember.sessionID)})`);
-  assert(deniedState.messages.flatMap(m=>m.parts).some(part=>part.type==='tool' && part.tool==='skill' && part.state.status==='error'),'skill loading must be denied');
+  assert(deniedState.messages.flatMap(m=>m.parts).some(part=>part.type==='tool' && part.state.status==='error'),'edit request must fail');
+  await assert.rejects(readFile(path.join(repository,'room-forbidden.txt')),{code:'ENOENT'});
+  const repliesBeforeRestart=await evaluate('document.querySelectorAll(".room-role-assistant").length');
   await shutdown();await boot();await evaluate('refresh()');
   assert.equal((await evaluate('window.desk.workspace()')).rooms.find(room=>room.id===roomID).members.find(member=>member.sourceID===automatic.id).name,'infra');
   await evaluate(`selectRoom(${JSON.stringify(roomID)})`);
-  assert.equal(await evaluate('document.querySelectorAll(".room-role-assistant").length'),4);
-  await evaluate('document.querySelector("#room-prompt").value="@alice STOP_CHECK wait for a response";document.querySelector("#room-composer").requestSubmit()');
+  assert.equal(await evaluate('document.querySelectorAll(".room-role-assistant").length'),repliesBeforeRestart);
+  await evaluate('document.querySelector("#room-prompt").value="@all STOP_CHECK wait for a response";document.querySelector("#room-composer").requestSubmit()');
   await waitUntil('activeRoom.status === "working"','discussion round running');
   await waitUntil(`window.desk.roomState(${JSON.stringify(roomID)}).then(room=>room.messages.at(-1).role==='assistant')`,'participant started');
   await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
   await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
   await waitUntil('activeRoom.status === "interrupted"','double escape stops room');
-  await evaluate('document.querySelector("#room-delete").click();document.querySelector("#confirm-room-delete").click()');
+  await evaluate(`selectSession(${JSON.stringify(originalSelected)})`);
+  await evaluate(`document.querySelector('.room-row[data-room-id="${roomID}"] .room-menu-toggle').click()`);
+  await waitUntil('document.querySelector("#room-context-menu").matches(":popover-open")','room three-dot menu');
+  await screenshot('discussion-room-menu');
+  await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+  assert.equal(await evaluate('document.activeElement.classList.contains("room-menu-toggle")'),true);
+  await evaluate(`document.querySelector('.room-row[data-room-id="${roomID}"] .room-menu-toggle').click();document.querySelector('#room-context-delete').click()`);
+  assert(await evaluate('document.querySelector("#room-delete-title").textContent.includes("Release roundtable")'));
+  await evaluate('document.querySelector("#cancel-room-delete").click()');
+  assert.equal((await evaluate('window.desk.workspace()')).rooms.length,1);
+  await evaluate(`document.querySelector('.room-row[data-room-id="${roomID}"] .room-menu-toggle').click();document.querySelector('#room-context-delete').click();document.querySelector('#confirm-room-delete').click()`);
+
   await waitUntil('!document.querySelector("#room-delete-dialog").open && selectedRoom === null','room deletion keeps original sessions');
   assert((await evaluate('window.desk.workspace()')).sessions.some(s=>s.id===automatic.id));
+  assert.equal(await evaluate('selectedSession'),originalSelected);
   await evaluate(`selectSession(${JSON.stringify(originalSelected)})`);
 }
 try {
@@ -382,7 +443,7 @@ try {
     await evaluate('refresh()');await evaluate(`selectSession(${JSON.stringify(first.id)})`);
     await checkDiscussionRooms(first.id,second);
     assert.deepEqual(errors,[]);
-    console.log(`PASS: Discussion rooms, editable nicks, keyboard mentions, independent contexts, text-only turns, context sync, persistence and stop/delete.\nScreenshots: ${directory}`);
+    console.log(`PASS: Discussion rooms, editable nicks, keyboard mentions, parallel independent turns, live research with approvals, context sync, persistence and room menu deletion.\nScreenshots: ${directory}`);
   } else {
   assert.equal((await evaluate('window.desk.workspace()')).keepAwake, false);
   await assert.rejects(evaluate('window.desk.setKeepAwake("yes")'), /Keep awake must be on or off/);

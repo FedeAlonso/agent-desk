@@ -207,7 +207,7 @@ Unread markers survive app restarts. Existing completed sessions start without a
 
 ## Discussion rooms
 
-Bring 2–8 sessions into a shared discussion using private forks, editable nicks, participant colors and @ mentions. Review selected context before explicitly sending it to the originals or importing their updates. See the [discussion room guide](discussion-rooms.md) for setup, sync behavior and limits.
+Bring 2–8 sessions into a shared discussion using private forks, editable nicks, participant colors, @ mentions and parallel research responses. Approvals appear with the participant requesting them. The room sidebar includes a ⋮ menu for deletion. Review selected context before explicitly sending it to the originals or importing their updates. See the [discussion room guide](discussion-rooms.md) for setup, sync behavior and limits.
 
 ## Conversation layout
 

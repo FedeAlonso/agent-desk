@@ -47,7 +47,7 @@ Send a complete message or selected text to another session with an optional ins
 <details>
 <summary>Discussion rooms</summary>
 
-Bring sessions together with colored participants and editable nicks. Ask everyone or use @ mentions, then review and share selected discussion context with the original sessions—or refresh the room from their latest conversations. [Room guide](docs/discussion-rooms.md).
+Bring sessions together with colored participants and editable nicks. Ask everyone in parallel or use @ mentions, research current evidence with tools and participant-specific approvals, then review and share selected discussion context with the original sessions—or refresh the room from their latest conversations. [Room guide](docs/discussion-rooms.md).
 
 ![Discussion room with participant colors and nick-based responses](docs/screenshots/discussion-room.png)
 
