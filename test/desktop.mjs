@@ -74,7 +74,9 @@ const provider = createServer(async (request, response) => {
   const shell = body.tools?.find(tool => ['shell', 'bash'].includes(tool.function?.name));
   if (JSON.stringify(lastUser?.content).includes('BACKGROUND_DELAY') && !hasResult) await sleep(3000);
   const toolCall = hasWrite && !hasResult && !planningCheck && !commandCheck && (requestedFileAction || toggleCheck);
-  const delta = toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_persistence', type: 'function',
+  const discussionNick = JSON.stringify(lastUser?.content).match(/You are ([a-z0-9-]+) /)?.[1];
+  const deniedSkill = discussionNick && JSON.stringify(lastUser?.content).includes('ROOM_SKILL_DENY_CHECK') && !hasResult;
+  const delta = deniedSkill ? {role:'assistant',tool_calls:[{index:0,id:'room_skill_denied',type:'function',function:{name:'skill',arguments:JSON.stringify({name:'browser'})}}]} : discussionNick ? {role:'assistant', content:`## Opinion from ${discussionNick}\n${discussionNick === 'alice' ? 'I would release the UI behind a feature flag, then validate the workflow with a small group before rolling it out.' : 'I agree with a gradual rollout. From the infrastructure side, I would confirm the rollback path and monitor error rates before expanding it.'}`} : toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_persistence', type: 'function',
     function: { name: toggleCheck ? shell.function.name : (contextRead || droppedRead) ? 'read' : 'write', arguments: JSON.stringify(toggleCheck
       ? { command: 'printf auto-toggle', ...(shell.function.parameters?.properties?.description ? { description: 'Test automatic approval' } : {}) }
       : (contextRead || droppedRead) ? { [readPath]: droppedRead ? droppedNote : path.join(contextFolder, 'notes.txt') } : { [writePath]: marker, content: 'persisted' }) } }] }
@@ -82,7 +84,7 @@ const provider = createServer(async (request, response) => {
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
   for (const [payload, reason] of [[delta, null], [{}, toolCall ? 'tool_calls' : 'stop']]) {
     response.write(`data: ${JSON.stringify({ id: 'chatcmpl-local-test', object: 'chat.completion.chunk', created: 1,
-      model: body.model, choices: [{ index: 0, delta: payload, finish_reason: reason }] })}\n\n`);
+      model: body.model, choices: [{ index: 0, delta: payload, finish_reason: deniedSkill && reason === 'stop' ? 'tool_calls' : reason }] })}\n\n`);
   }
   response.end('data: [DONE]\n\n');
 });
@@ -253,6 +255,95 @@ if (unsupportedCheck) {
   fixture.data.sessions.push({ id: 'existing-session', title: 'Existing conversation', profile, nativeID: 'ses_existing', directory: repository, createdAt: new Date().toISOString(), archived: false });
   await fixture.save();
 }
+async function checkDiscussionRooms(originalSelected,automatic) {
+  // Discussion participants use independent native histories, not the original sessions.
+  const beforeRoomSources = await Promise.all([originalSelected,automatic.id].map(id=>evaluate(`window.desk.sessionState(${JSON.stringify(id)})`)));
+  await evaluate('document.querySelector("#new-room").click()');
+  await waitUntil('document.querySelector("#room-dialog").open','room creation dialog');
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".room-candidate-nick")].slice(0,2).map(input=>input.value)'),['alice','bob']);
+  await evaluate(`document.querySelector('#room-name').value='Release roundtable'; for(const [id,nick] of ${JSON.stringify([[originalSelected,'alice'],[automatic.id,'infra']])}) {const row=document.querySelector('.room-candidate[data-source-id="'+id+'"]');row.querySelector('input[type="checkbox"]').checked=true;row.querySelector('.room-candidate-nick').value=nick;}`);
+  await screenshot('discussion-create-room');
+  await evaluate('document.querySelector("#room-form").requestSubmit()');
+  await waitUntil('!!activeRoom && activeRoom.title === "Release roundtable"','room created with participants');
+  const roomID=await evaluate('selectedRoom');
+  assert(await evaluate('document.querySelector("#room-members").textContent.includes("alice - ") && document.querySelector("#room-members").textContent.includes("infra - ")'));
+  const initialRoom=await evaluate(`window.desk.roomState(${JSON.stringify(roomID)})`);
+  for (const [index,member] of initialRoom.members.entries()) {
+    const sourceIndex=member.sourceID===originalSelected?0:1;
+    const copy=await evaluate(`window.desk.sessionState(${JSON.stringify(member.sessionID)})`);
+    const publicText = state => state.messages.map(m=>({role:m.info.role,text:m.parts.filter(p=>p.type==='text').map(p=>p.text).join('\\n')}));
+    assert.deepEqual(publicText(copy),publicText(beforeRoomSources[sourceIndex]));
+  }
+  await evaluate('document.querySelector("#room-prompt").value="@";document.querySelector("#room-prompt").dispatchEvent(new Event("input"))');
+  assert.equal(await evaluate('document.querySelectorAll("#room-mentions [role=option]").length'),2);
+  await screenshot('discussion-mentions');
+  if (initialRoom.members[1].name === 'infra') await command('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowDown',code:'ArrowDown'});
+  await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter'});
+  assert.equal(await evaluate('document.querySelector("#room-prompt").value'),'@infra ');
+  assert.equal((await evaluate(`window.desk.roomState(${JSON.stringify(roomID)})`)).messages.length,0);
+  const beforeRoomInference=inferenceRequests.length;
+  await evaluate('document.querySelector("#room-prompt").value="Compare our release options. Where do you agree, and what should we validate before rollout?";document.querySelector("#room-target").value="all";document.querySelector("#room-composer").requestSubmit()');
+  await waitUntil('activeRoom.status === "done" && document.querySelectorAll(".room-role-assistant").length===2','one response per participant');
+  const roomRequests=inferenceRequests.slice(beforeRoomInference);
+  assert.equal(roomRequests.length,2);
+  assert(roomRequests.every(body=>(body.tools||[]).every(tool=>tool.function.name==='skill')),'Room requests must not expose action tools');
+  assert(JSON.stringify(roomRequests[1].messages).includes(`Opinion from ${initialRoom.members[0].name}`));
+  for (const [index,id] of [originalSelected,automatic.id].entries()) assert.equal((await evaluate(`window.desk.sessionState(${JSON.stringify(id)})`)).messages.length,beforeRoomSources[index].messages.length);
+  await screenshot('discussion-room');
+  await evaluate('document.querySelector("#theme-toggle").click()');
+  await sleep(200);
+  await screenshot('discussion-room-light');
+  await evaluate('document.querySelector("#theme-toggle").click()');
+  await sleep(200);
+  await evaluate('document.querySelector(".room-role-assistant .room-message-select").click();document.querySelector("#room-export").click()');
+  await waitUntil('document.querySelector("#room-sync-dialog").open && !document.querySelector("#confirm-room-sync").disabled','selected message context preview');
+  assert(await evaluate('document.querySelector("#room-sync-text").value.includes("Opinion from ") && !document.querySelector("#room-sync-text").value.includes("Compare our release options")'));
+  await screenshot('discussion-send-context');
+  await evaluate(`document.querySelector('#room-sync-member').value=${JSON.stringify(initialRoom.members.find(m=>m.sourceID===originalSelected).id)};document.querySelector('#room-sync-member').dispatchEvent(new Event('change'))`);
+  await waitUntil('!document.querySelector("#confirm-room-sync").disabled','original destination selected');
+  await evaluate('document.querySelector("#room-sync-form").requestSubmit()');
+  await waitUntil('!document.querySelector("#room-sync-dialog").open','room context sent to original');
+  await waitUntil(`window.desk.sessionState(${JSON.stringify(originalSelected)}).then(state=>state.activity==='done')`,'original handles shared context');
+  await evaluate(`selectSession(${JSON.stringify(originalSelected)})`);
+  await waitUntil(`!!document.querySelector('#messages a[title="Open discussion room in Agent Desk"]')`,'shared context links back to room');
+  await evaluate(`document.querySelector('#messages a[title="Open discussion room in Agent Desk"]').click()`);
+  await waitUntil(`selectedRoom === ${JSON.stringify(roomID)} && !!activeRoom`,'open source discussion from original session');
+
+  await evaluate(`window.desk.sendMessage(${JSON.stringify(automatic.id)},'Deployment readiness: rollback verified and metrics available.')`);
+  await waitUntil(`window.desk.sessionState(${JSON.stringify(automatic.id)}).then(state=>state.activity==='done')`,'source context updated independently');
+  await evaluate('document.querySelector("#room-import").click()');
+  await waitUntil('document.querySelector("#room-sync-dialog").open && !document.querySelector("#confirm-room-sync").disabled','import context preview');
+  const infraMember=initialRoom.members.find(m=>m.name==='infra');
+  await evaluate(`document.querySelector('#room-sync-member').value=${JSON.stringify(infraMember.id)};document.querySelector('#room-sync-member').dispatchEvent(new Event('change'))`);
+  await waitUntil('!document.querySelector("#confirm-room-sync").disabled && document.querySelector("#room-sync-text").value.includes("rollback verified")','fresh original context in preview');
+  await screenshot('discussion-refresh-context');
+  await evaluate('document.querySelector("#room-sync-form").requestSubmit()');
+  await waitUntil('!document.querySelector("#room-sync-dialog").open && document.querySelector(".room-role-context")','context imported into room');
+  const beforeMention=inferenceRequests.length;
+  await evaluate('document.querySelector("#room-prompt").value="@infra How does the deployment update change your recommendation?";document.querySelector("#room-composer").requestSubmit()');
+  await waitUntil('activeRoom.status === "done" && document.querySelectorAll(".room-role-assistant").length===3','mention targets only infra');
+  assert.equal(inferenceRequests.length-beforeMention,1);
+  assert(JSON.stringify(inferenceRequests.at(-1).messages).includes('rollback verified'));
+  await evaluate('document.querySelector("#room-prompt").value="@alice ROOM_SKILL_DENY_CHECK verify the skill restriction";document.querySelector("#room-composer").requestSubmit()');
+  await waitUntil('activeRoom.status !== "working" && activeRoom.messages.some(entry=>entry.text.includes("ROOM_SKILL_DENY_CHECK"))','skill request settles without executing');
+  const aliceMember=initialRoom.members.find(m=>m.name==='alice');
+  const deniedState=await evaluate(`window.desk.sessionState(${JSON.stringify(aliceMember.sessionID)})`);
+  assert(deniedState.messages.flatMap(m=>m.parts).some(part=>part.type==='tool' && part.tool==='skill' && part.state.status==='error'),'skill loading must be denied');
+  await shutdown();await boot();await evaluate('refresh()');
+  assert.equal((await evaluate('window.desk.workspace()')).rooms.find(room=>room.id===roomID).members.find(member=>member.sourceID===automatic.id).name,'infra');
+  await evaluate(`selectRoom(${JSON.stringify(roomID)})`);
+  assert.equal(await evaluate('document.querySelectorAll(".room-role-assistant").length'),4);
+  await evaluate('document.querySelector("#room-prompt").value="@alice STOP_CHECK wait for a response";document.querySelector("#room-composer").requestSubmit()');
+  await waitUntil('activeRoom.status === "working"','discussion round running');
+  await waitUntil(`window.desk.roomState(${JSON.stringify(roomID)}).then(room=>room.messages.at(-1).role==='assistant')`,'participant started');
+  await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+  await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});
+  await waitUntil('activeRoom.status === "interrupted"','double escape stops room');
+  await evaluate('document.querySelector("#room-delete").click();document.querySelector("#confirm-room-delete").click()');
+  await waitUntil('!document.querySelector("#room-delete-dialog").open && selectedRoom === null','room deletion keeps original sessions');
+  assert((await evaluate('window.desk.workspace()')).sessions.some(s=>s.id===automatic.id));
+  await evaluate(`selectSession(${JSON.stringify(originalSelected)})`);
+}
 try {
   await boot();
   const initial = await evaluate('window.desk.workspace()');
@@ -280,6 +371,18 @@ try {
     assert.equal((await evaluate('window.desk.workspace()')).sessions.length, 1);
     assert.deepEqual(errors, []);
     console.log(`PASS: Unsupported OpenCode deletion fails promptly, preserves history, restores both buttons and allows closing the dialog. Session survives restart.\nScreenshots: ${directory}`);
+  } else if (process.env.OPENCODE_DESK_TEST_ROOMS_ONLY === '1') {
+    const profile=await evaluate(`window.desk.saveProfile({name:'Discussion analyst',instructions:'Compare the evidence and explain your view.',repositories:[${JSON.stringify(repository)}],model:'localtest/test',mcp:'{}'})`);
+    const first=await evaluate(`window.desk.createSession(${JSON.stringify(profile.id)},[],'Frontend planning')`);
+    const second=await evaluate(`window.desk.createSession(${JSON.stringify(profile.id)},[],'Infrastructure planning')`);
+    for (const [id,text] of [[first.id,'Review the UI release plan. Consider a feature flag and a small pilot group.'],[second.id,'Review deployment readiness, monitoring and the rollback path for the release.']]) {
+      await evaluate(`window.desk.sendMessage(${JSON.stringify(id)},${JSON.stringify(text)})`);
+      await waitUntil(`window.desk.sessionState(${JSON.stringify(id)}).then(state=>state.activity==='done')`,'source session history');
+    }
+    await evaluate('refresh()');await evaluate(`selectSession(${JSON.stringify(first.id)})`);
+    await checkDiscussionRooms(first.id,second);
+    assert.deepEqual(errors,[]);
+    console.log(`PASS: Discussion rooms, editable nicks, keyboard mentions, independent contexts, text-only turns, context sync, persistence and stop/delete.\nScreenshots: ${directory}`);
   } else {
   assert.equal((await evaluate('window.desk.workspace()')).keepAwake, false);
   await assert.rejects(evaluate('window.desk.setKeepAwake("yes")'), /Keep awake must be on or off/);
@@ -1132,6 +1235,7 @@ try {
   await waitUntil(`document.querySelector('.session-row[data-session-id="${failed.id}"] .session-state').dataset.state === 'error'`, 'background provider error');
   await screenshot('session-status-markers');
   assert.equal(await evaluate('selectedSession'), originalSelected);
+  await checkDiscussionRooms(originalSelected,automatic);
   const longAgent = await evaluate('window.desk.saveProfile({ name: "Agent with a very long name that must fit inside the sidebar without scrolling", instructions: "Read only.", mcp: "{}" })');
   await evaluate('refresh()');
   assert.equal(await evaluate('document.querySelectorAll("#agents .icon").length'), 0);
@@ -1222,7 +1326,7 @@ try {
   }
 } catch (error) {
   try {
-    console.log('Desktop failure:', await evaluate('JSON.stringify({dialogs:[...document.querySelectorAll("dialog")].map(d=>({id:d.id,open:d.open})),sessionError:document.querySelector("#session-error").textContent,formError:document.querySelector("#form-error").textContent,notice:document.querySelector("#notice").textContent,title:document.querySelector("#title").textContent,sending,harnessLoading})'));
+    console.log('Desktop failure:', await evaluate('JSON.stringify({dialogs:[...document.querySelectorAll("dialog")].map(d=>({id:d.id,open:d.open})),roomError:document.querySelector("#room-create-error").textContent,roomSyncError:document.querySelector("#room-sync-error").textContent,room:typeof activeRoom!=="undefined"?activeRoom:null,sessionError:document.querySelector("#session-error").textContent,formError:document.querySelector("#form-error").textContent,notice:document.querySelector("#notice").textContent,title:document.querySelector("#title").textContent,sending,harnessLoading})'));
     await screenshot('failure');
     console.log(`Failure screenshot: ${directory}/failure.png`);
   } catch {}

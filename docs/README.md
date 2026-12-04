@@ -5,4 +5,6 @@
 - [Contributing](../CONTRIBUTING.md) — development setup, checks, and pull requests.
 - [Build installers](guide.md#installers) — packaging and platform limitations.
 
+- [Discussion rooms](discussion-rooms.md) — participants, mentions and explicit context exchange.
+
 [← Back to Agent Desk](../README.md)

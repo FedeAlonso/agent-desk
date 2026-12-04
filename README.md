@@ -45,6 +45,15 @@ Send a complete message or selected text to another session with an optional ins
 </details>
 
 <details>
+<summary>Discussion rooms</summary>
+
+Bring sessions together with colored participants and editable nicks. Ask everyone or use @ mentions, then review and share selected discussion context with the original sessions—or refresh the room from their latest conversations. [Room guide](docs/discussion-rooms.md).
+
+![Discussion room with participant colors and nick-based responses](docs/screenshots/discussion-room.png)
+
+</details>
+
+<details>
 <summary>Independent forks</summary>
 
 Copy a session's history into a named fork and continue each conversation separately.

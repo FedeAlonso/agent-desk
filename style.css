@@ -955,3 +955,62 @@ body.context-collapsed .context { display:none; }
 
 .session-unread { flex:none; width:6px; height:6px; border-radius:50%; background:#9ac2f0; margin-left:3px; }
 :root[data-theme="light"] .session-unread { background:#397cbf; }
+
+/* Discussion rooms share the existing theme and Markdown renderer. */
+body.discussion-open { grid-template-columns:270px minmax(400px,1fr); }
+body.discussion-open .context, body.discussion-open main > header { display:none; }
+#rooms { max-height:130px; overflow:auto; flex:none; margin-bottom:8px; }
+.room-choice { display:flex; align-items:center; gap:9px; width:100%; text-align:left; padding:7px 10px; border:0; }
+.room-choice > span:last-child { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.room-choice.active { background:var(--accent-surface); color:var(--accent); }
+.room-empty { font-size:11px; margin:4px 10px; }
+.room-spinning { display:inline-block; animation:session-spin 1s linear infinite; }
+#discussion { display:flex; flex-direction:column; flex:1; min-height:0; }
+#discussion header { padding:24px 30px; flex-wrap:wrap; }
+.room-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+#room-members { display:flex; gap:8px; flex-wrap:wrap; padding:12px 30px; border-bottom:1px solid var(--border); }
+[data-color="blue"] { --member-color:#609de0; }
+[data-color="pink"] { --member-color:#d67ba5; }
+[data-color="green"] { --member-color:#5aaf88; }
+[data-color="amber"] { --member-color:#c49b4c; }
+[data-color="violet"] { --member-color:#a28bda; }
+[data-color="cyan"] { --member-color:#4ba6b7; }
+[data-color="orange"] { --member-color:#d98b59; }
+[data-color="rose"] { --member-color:#d4777f; }
+.room-member { display:flex; align-items:center; border:1px solid var(--border); border-left:3px solid var(--member-color); border-radius:8px; padding:3px; min-width:0; }
+.room-member button { border:0; padding:5px 7px; font-size:11px; }
+.room-nick { color:var(--member-color); max-width:320px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.room-source { max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#room-messages { flex:1; min-height:0; overflow:auto; padding:28px max(30px,calc((100% - 950px)/2)); }
+.room-message { border-left:3px solid var(--member-color,var(--border)); padding:12px 18px; margin:0 0 22px; background:var(--surface); border-radius:0 9px 9px 0; }
+.room-message-heading { display:flex; align-items:center; gap:10px; color:var(--member-color,var(--text)); font-size:12px; }
+.room-message-heading time { margin-left:auto; font-size:10px; white-space:nowrap; }
+.room-message-heading input { margin:0; width:13px; height:13px; }
+.room-message-text { font-size:14px; line-height:1.7; overflow-wrap:anywhere; }
+.room-role-context { background:var(--bg); border:1px dashed var(--border); max-height:280px; overflow:auto; }
+.room-empty-state { text-align:center; margin:70px 0; }
+#room-composer { padding:16px 30px 24px; border-top:1px solid var(--border); }
+#room-composer textarea { width:100%; resize:vertical; min-height:70px; max-height:180px; }
+.room-recipient { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+.room-recipient label { margin:0; }
+.room-recipient select { width:auto; max-width:320px; }
+.room-recipient span, #room-composer .composer-bottom > span { font-size:11px; }
+.room-prompt-wrap { position:relative; }
+#room-mentions { position:absolute; bottom:100%; left:0; max-width:100%; width:420px; max-height:220px; overflow:auto; background:var(--surface); border:1px solid var(--border); border-radius:9px; padding:5px; box-shadow:0 8px 26px #0003; }
+.room-mention { display:block; width:100%; border:0; text-align:left; color:var(--member-color); }
+.room-mention[aria-selected="true"] { background:var(--accent-surface); }
+#room-candidates { max-height:340px; overflow:auto; }
+.room-candidate { display:grid; grid-template-columns:minmax(0,1fr) 120px; gap:12px; align-items:center; border-bottom:1px solid var(--border); padding:10px 0; }
+.room-candidate label { display:flex; align-items:center; gap:9px; margin:0; min-width:0; overflow-wrap:anywhere; }
+.room-candidate label input { width:auto; }
+.room-candidate-nick { width:120px; }
+@media (max-width:1100px) { .room-recipient > span { display:none; } .room-source { max-width:180px; } }
+
+:root[data-theme="light"] [data-color="blue"] { --member-color:#285f96; }
+:root[data-theme="light"] [data-color="pink"] { --member-color:#9c3d6c; }
+:root[data-theme="light"] [data-color="green"] { --member-color:#246747; }
+:root[data-theme="light"] [data-color="amber"] { --member-color:#886518; }
+:root[data-theme="light"] [data-color="violet"] { --member-color:#7251a3; }
+:root[data-theme="light"] [data-color="cyan"] { --member-color:#1c7182; }
+:root[data-theme="light"] [data-color="orange"] { --member-color:#9b562e; }
+:root[data-theme="light"] [data-color="rose"] { --member-color:#a3414c; }

@@ -19,6 +19,8 @@
     <input id="search" type="search" placeholder="Search conversations…" aria-label="Search sessions">
     <label class="archive-toggle"><input id="show-archived" type="checkbox"> Show archived</label>
     <nav id="sessions" aria-label="Sessions"></nav>
+    <div class="section-label">DISCUSSION ROOMS <button id="new-room" class="icon" aria-label="Create discussion room">＋</button></div>
+    <nav id="rooms" aria-label="Discussion rooms"></nav>
     <div class="theme-setting" role="group" aria-label="Appearance"><span>Theme</span><button id="palette-choice" class="quiet" type="button" popovertarget="palette-menu" aria-label="Color palette" title="Color palette"><span class="palette-dot" aria-hidden="true"></span><span class="palette-chevron" aria-hidden="true"></span></button><button id="theme-toggle" class="quiet" type="button" aria-label="Switch to light theme" title="Switch to light theme" aria-pressed="false"><span class="theme-light" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></span><span class="theme-dark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20.8 13.4A9 9 0 0 1 10.6 3.2a9 9 0 1 0 10.2 10.2Z"/></svg></span></button></div>
     <button id="global-config" class="quiet">Global OpenCode config</button>
     <div class="sidebar-footer"><span class="dot"></span> Local storage <button id="storage" class="icon" aria-label="Show data location">ⓘ</button><button id="keep-awake" type="button" class="quiet" aria-label="Keep awake: off" aria-pressed="false" aria-describedby="keep-awake-tooltip"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 8h12v8a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V8Zm12 1h2a3 3 0 0 1 0 6h-2M7 2v3m4-3v3m4-3v3"/></svg><span>Off</span><i aria-hidden="true"></i><span id="keep-awake-tooltip" role="tooltip">Keeps your computer and screen awake while Agent Desk is open. Manual locks and forced sleep still apply.</span></button></div>
@@ -46,8 +48,31 @@
       <label class="approval-mode" title="Automatically approve tool permission requests in this session. Explicit blocks still apply."><input id="session-auto-approve" type="checkbox"> Auto-approve actions (God mode)</label>
       <p id="harness-note" class="muted">Loading OpenCode controls…</p>
     </div><form id="composer"><input id="file-path-picker" type="file" multiple hidden><div class="prompt-editor"><div id="prompt-link-viewport" aria-hidden="true"><div id="prompt-highlights"></div></div><textarea id="prompt" rows="3" placeholder="What are we working on?" aria-label="Message" required></textarea></div><div class="composer-bottom"><button id="add-file-paths" type="button" class="quiet" title="Insert local file paths">＋ Files</button><span>Enter to send · Shift + Enter for a new line · Esc twice to stop and use queued messages</span><button type="button" id="stop" class="quiet" title="Stop current turn and use queued messages (Esc, Esc)" hidden>■ Stop</button><button id="send" class="primary" type="submit">Send ↑</button></div></form><p class="persistence-note">Conversations are saved automatically. Running operations are interrupted.</p></div>
+    <section id="discussion" hidden aria-label="Discussion room">
+      <header><div><div class="eyebrow">DISCUSSION ROOM</div><h1 id="room-title"></h1></div><div class="room-actions"><span id="room-status" class="badge"></span><button id="room-import" class="quiet">Refresh context…</button><button id="room-export" class="quiet">Send to original…</button><button id="room-delete" class="quiet danger">Delete</button></div></header>
+      <div id="room-members" aria-label="Participants"></div>
+      <div id="room-messages" aria-label="Discussion messages" aria-live="polite"></div>
+      <form id="room-composer"><div class="room-recipient"><label for="room-target">Ask</label><select id="room-target"><option value="all">Everyone</option></select><span class="muted">One response per participant · use @ to mention</span></div>
+        <div class="room-prompt-wrap"><textarea id="room-prompt" rows="3" required maxlength="12000" placeholder="Ask a question, or type @alice…" aria-label="Discussion question" aria-autocomplete="list" aria-controls="room-mentions" aria-expanded="false"></textarea><div id="room-mentions" role="listbox" aria-label="Mention a participant" hidden></div></div>
+        <div class="composer-bottom"><span class="muted">Discussion only · no tools or file changes</span><button id="room-stop" type="button" class="quiet" hidden>■ Stop round</button><button id="room-send" type="submit" class="primary">Ask ↑</button></div>
+      </form>
+    </section>
   </main>
   <aside id="context" class="context"><div class="section-label">SESSION CONTEXT</div><div id="context-content"><p class="muted">Select a conversation to see its agent and repositories.</p></div><div class="context-bottom"><span class="dot"></span> Powered by OpenCode</div></aside>
+  <dialog id="room-dialog" aria-labelledby="room-dialog-title"><form id="room-form">
+    <div class="dialog-header"><div><div class="eyebrow">BRING YOUR SESSIONS TOGETHER</div><h2 id="room-dialog-title">New discussion room</h2></div><button id="close-room" type="button" class="icon" aria-label="Close">×</button></div>
+    <label>Room name<input id="room-name" required maxlength="120" placeholder="Release planning"></label>
+    <p class="muted">Choose 2–8 sessions and give each participant a nick. A private copy of each session’s history is used; originals continue independently. Finish or stop their current turns before adding them. Each reply uses the source session’s model and consumes tokens.</p>
+    <div id="room-candidates"></div><p id="room-create-error" role="alert" hidden></p>
+    <div class="dialog-footer"><button id="cancel-room" type="button" class="quiet">Cancel</button><button id="create-room" type="submit" class="primary">Create room</button></div>
+  </form></dialog>
+  <dialog id="room-sync-dialog" aria-labelledby="room-sync-title"><form id="room-sync-form">
+    <div class="dialog-header"><h2 id="room-sync-title">Share context</h2><button id="close-room-sync" type="button" class="icon" aria-label="Close">×</button></div>
+    <label for="room-sync-member">Original session</label><select id="room-sync-member"></select>
+    <p id="room-sync-help" class="muted"></p><label for="room-sync-text">Review context</label><textarea id="room-sync-text" rows="10" required maxlength="90000"></textarea>
+    <p id="room-sync-error" role="alert" hidden></p><div class="dialog-footer"><button id="cancel-room-sync" type="button" class="quiet">Cancel</button><button id="confirm-room-sync" type="submit" class="primary">Share context</button></div>
+  </form></dialog>
+  <dialog id="room-delete-dialog"><h2>Delete discussion room?</h2><p>The room and its participant copies will be deleted. Original sessions and workspace files are kept.</p><div class="dialog-footer"><button id="cancel-room-delete" class="quiet">Cancel</button><button id="confirm-room-delete" class="danger-button">Delete room</button></div></dialog>
   <dialog id="integrations-dialog" aria-labelledby="integrations-title">
     <div class="dialog-header"><div><div class="eyebrow">SESSION INTEGRATIONS</div><h2 id="integrations-title">MCPs &amp; plugins</h2></div><button id="close-integrations" class="icon" aria-label="Close">×</button></div>
     <p class="muted">Effective configuration for the selected session, including inherited OpenCode settings. Automatically refreshed every 5 seconds.</p>
@@ -152,5 +177,6 @@
   <script src="node_modules/marked/lib/marked.umd.js"></script>
   <script src="node_modules/dompurify/dist/purify.min.js"></script>
   <script src="renderer.js"></script>
+  <script src="rooms-ui.js"></script>
 </body>
 </html>

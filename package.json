@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.mjs",
-    "check": "node --check main.mjs && node --check core.mjs && node --check harness.mjs && node --check v2.mjs && node --check activity.mjs && node --check renderer.js && node --check theme.js && node --check preload.cjs",
+    "check": "node --check main.mjs && node --check core.mjs && node --check harness.mjs && node --check v2.mjs && node --check activity.mjs && node --check renderer.js && node --check theme.js && node --check preload.cjs && node --check rooms.mjs && node --check rooms-ui.js",
     "dist": "electron-builder --publish never",
     "dist:mac": "electron-builder --mac --arm64 --x64 --publish never",
     "dist:win": "electron-builder --win --x64 --publish never",
@@ -44,7 +44,9 @@
       "v2.mjs",
       "activity.mjs",
       "theme.js",
-      "assets/icon.png"
+      "assets/icon.png",
+      "rooms.mjs",
+      "rooms-ui.js"
     ],
     "asar": true,
     "artifactName": "Agent-Desk-${version}-${os}-${arch}.${ext}",

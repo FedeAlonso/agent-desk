@@ -25,7 +25,7 @@ export class Store {
   constructor(directory) {
     this.directory = directory;
     this.file = path.join(directory, 'workspace.json');
-    this.data = { version: 1, profiles: [], sessions: [] };
+    this.data = { version: 1, profiles: [], sessions: [], rooms: [] };
     this.queue = Promise.resolve();
   }
   async load() {
@@ -34,6 +34,12 @@ export class Store {
       const data = JSON.parse(await readFile(this.file, 'utf8'));
       if (data.version !== 1 || !Array.isArray(data.profiles) || !Array.isArray(data.sessions)) {
         throw new Error('Unsupported session file format.');
+      }
+      data.rooms ??= [];
+      if (!Array.isArray(data.rooms)) throw new Error('Unsupported discussion room format.');
+      for (const room of data.rooms) if (room.status === 'working') {
+        room.status = 'interrupted';
+        for (const entry of room.messages) if (entry.status === 'working') entry.status = 'interrupted';
       }
       this.data = data;
       for (const profile of data.profiles) if (!profile.createdAt) {
@@ -145,6 +151,10 @@ export class Store {
 }
 
 export function agentConfig(profile) {
+  if (profile.discussion) return {
+    ...(profile.model ? {model:profile.model} : {}), default_agent:'discussion', mcp:{},
+    agent:{discussion:{description:'Discussion participant', mode:'primary', steps:1, prompt:profile.instructions + '\n\nDiscuss only. No tools, delegation, file changes or external actions.', permission:{'*':'deny',skill:'deny'}}}
+  };
   const repositories = profile.repositories || [];
   const external = { '*': 'ask' };
   for (const directory of [...repositories, profile.contextDirectory].filter(Boolean)) external[`${directory}/*`] = 'allow';
