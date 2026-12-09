@@ -1,7 +1,7 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, powerSaveBlocker } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, powerSaveBlocker } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { sessionActivity, approveSessionPermissions, activitySnapshot, updateActivity, acknowledgeCompletion } from './activity.mjs';
 import { getHarnessOptions, validateSelection, parseModel } from './harness.mjs';
@@ -194,6 +194,20 @@ else {
     handle('read-agent-file', filename => readAgentFile(filename));
     handle('read-extra-context-files', filenames => readExtraContextFiles(filenames));
     handle('local-file-paths', filenames => droppedFilePaths(filenames));
+    handle('paste-image', async (id, bytes) => {
+      store.session(id);
+      if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 20 * 1024 * 1024) throw new Error('Paste an image smaller than 20 MB.');
+      const image = nativeImage.createFromBuffer(Buffer.from(bytes));
+      const {width, height} = image.getSize();
+      if (image.isEmpty() || width * height > 40_000_000) throw new Error('The clipboard image is invalid or too large.');
+      const png = image.toPNG();
+      if (!png.length || png.length > 20 * 1024 * 1024) throw new Error('The screenshot is too large to save (20 MB maximum).');
+      const folder = path.join(store.directory, 'screenshots');
+      await mkdir(folder, {recursive:true, mode:0o700});
+      const filename = path.join(folder, `screenshot-${randomUUID()}.png`);
+      await writeFile(filename, png, {mode:0o600, flag:'wx'});
+      return filename;
+    });
     handle('read-context-folder', (directory, loadInstructions) => readContextFolder(directory, loadInstructions));
     handle('read-context-instructions', (directory, filename) => readContextInstructions(directory, filename));
     handle('pick-context-folder', async () => {

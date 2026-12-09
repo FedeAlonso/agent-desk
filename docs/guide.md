@@ -144,6 +144,10 @@ macOS builds use an ad-hoc signature and are not Apple-notarized. Windows instal
 
 Published versions and their installers will be available from [GitHub Releases](https://github.com/FedeAlonso/agent-desk/releases).
 
+## Pasting screenshots
+
+Paste a screenshot into the message box with **⌘V** on macOS or **Ctrl+V** on Windows/Linux. AD saves a PNG in its application data and inserts its local path at the cursor. Add your question and send; the agent can read the referenced image with its file tools. Image understanding depends on the selected model. Images remain available after restarting AD or forking/sharing the message; back up the `screenshots` folder with the rest of the application data. Removing the path from an unsent message does not delete the saved PNG. Up to 8 images per paste, 20 MB per image; normal text paste is unchanged.
+
 ## Session models, modes and commands
 
 Drag the horizontal line above **Agent options** up or down to resize the writing area. The chosen height is remembered on this computer and adapts to smaller windows. Focus the line and use ↑/↓ to resize with the keyboard, or Home/End for the minimum/maximum height. **Agent options** still expands and collapses the model controls.

@@ -1587,7 +1587,7 @@ function quoteFilePath(filename) {
   const fence = '`'.repeat(Math.max(0, ...runs.map(run => run.length)) + 1);
   return runs.length ? `${fence} ${filename} ${fence}` : `${fence}${filename}${fence}`;
 }
-async function insertFileReferences(files) {
+async function insertFileReferences(files, resolvePaths = () => api.localFilePaths(files)) {
   if (!selectedSession) throw new Error('Open a conversation before adding file paths.');
   if (resolvingFiles || sending) throw new Error('Wait for the current paths or message to finish.');
   if (!files.length) return;
@@ -1597,8 +1597,8 @@ async function insertFileReferences(files) {
   const selection = [prompt.selectionStart, prompt.selectionEnd];
   resolvingFiles = true; controls();
   try {
-    const paths = await api.localFilePaths(files);
-    if (selectedSession !== id) throw new Error('The conversation changed. Drop the files again in the intended conversation.');
+    const paths = await resolvePaths();
+    if (selectedSession !== id) throw new Error('The conversation changed. Add the files again in the intended conversation.');
     const [start, end] = prompt.value === original ? selection : [prompt.selectionStart, prompt.selectionEnd];
     const before = prompt.value.slice(0, start);
     const after = prompt.value.slice(end);
@@ -1613,6 +1613,18 @@ async function insertFileReferences(files) {
 }
 $('#add-file-paths').onclick = () => { $('#file-path-picker').value = ''; $('#file-path-picker').click(); };
 $('#file-path-picker').onchange = () => run(() => insertFileReferences([...$('#file-path-picker').files]));
+$('#prompt').addEventListener('paste', event => {
+  const images = [...(event.clipboardData?.files || [])].filter(file => file.type.startsWith('image/'));
+  if (!images.length) return;
+  event.preventDefault();
+  const id = selectedSession;
+  run(() => insertFileReferences(images, async () => {
+    if (images.length > 8 || images.some(image => image.size > 20 * 1024 * 1024)) throw new Error('Paste up to 8 images, each smaller than 20 MB.');
+    const paths = [];
+    for (const image of images) paths.push(await api.pasteImage(id, new Uint8Array(await image.arrayBuffer())));
+    return paths;
+  }));
+});
 const hasDraggedFiles = event => [...(event.dataTransfer?.types || [])].includes('Files');
 let fileDragDepth = 0;
 function clearFileDrag() { fileDragDepth = 0; $('#conversation').classList.remove('dragging-files'); }
