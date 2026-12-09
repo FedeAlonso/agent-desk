@@ -1306,7 +1306,11 @@ try {
   assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === automatic.id).unread, true);
   assert.equal(await evaluate(`${unreadDot}.hidden`), false);
   await evaluate(`selectSession(${JSON.stringify(automatic.id)})`);
+  // This assertion models a focused window without stealing focus from another running AD.
+  await command('Emulation.setFocusEmulationEnabled', {enabled:true});
+  await evaluate('acknowledgeVisibleCompletion()');
   await waitUntil(`!workspace.sessions.find(s => s.id === ${JSON.stringify(automatic.id)}).unread`, 'opening a completed conversation clears unread');
+  await command('Emulation.setFocusEmulationEnabled', {enabled:false});
   assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === automatic.id).unread, false);
   const readFork = await evaluate(`window.desk.harnessAction(${JSON.stringify(automatic.id)}, 'fork', 'Read completion fork')`);
   assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === readFork.sessionID).unread, false);
