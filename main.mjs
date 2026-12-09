@@ -7,6 +7,7 @@ import { sessionActivity, approveSessionPermissions, activitySnapshot, updateAct
 import { getHarnessOptions, validateSelection, parseModel } from './harness.mjs';
 import { resolveMessageLink, sharedMessage, droppedFilePaths, Store, Runtime, agentConfig, integrationSummary, readAgentFile, readContextFolder, readContextInstructions, readExtraContextFiles, sessionProfile, sessionTitle, effectiveConfiguration, validateConfigFile, discoverConfigFiles } from './core.mjs';
 
+import { Diagnostics, diagnosticError } from './diagnostics.mjs';
 import { DiscussionRooms } from './rooms.mjs';
 
 app.setName('Agent Desk');
@@ -20,6 +21,9 @@ let discussions;
 let window;
 let quitting = false;
 let awakeBlocker = null;
+let diagnostics;
+let diagnosticTimer;
+const log = (event, details) => diagnostics?.record(event, details);
 function keepAwakeActive() { return awakeBlocker !== null && powerSaveBlocker.isStarted(awakeBlocker); }
 function releaseKeepAwake() {
   if (keepAwakeActive()) powerSaveBlocker.stop(awakeBlocker);
@@ -35,7 +39,7 @@ function runtime(session) {
   if (!runtimes.has(session.id)) {
     const configuration = effectiveConfiguration(session, store.data.settings);
     const profile = { ...sessionProfile(session), configFile: configuration.file, model: session.controls?.model || (session.resetModel ? '' : session.profile.model) };
-    runtimes.set(session.id, new Runtime({ profile, cwd: session.directory }));
+    runtimes.set(session.id, new Runtime({ profile, cwd: session.directory, diagnostic:log }));
   }
   return runtimes.get(session.id);
 }
@@ -108,6 +112,7 @@ function handle(name, callback) {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Origin not allowed.');
     try { return await callback(...args); }
     catch (error) {
+      log('ipc-error', {operation:name, ...diagnosticError(error)});
       if (['send-message', 'resume-message', 'harness-action', 'abort'].includes(name)) {
         const session = store.data.sessions.find(session => session.id === args[0]);
         if (session) { pendingTurns.delete(session.id); await markActivity(session, 'error'); }
@@ -121,15 +126,37 @@ async function createWindow() {
   window = new BrowserWindow({ width: 1360, height: 900, minWidth: 960, minHeight: 660,
     backgroundColor: '#111315', title: 'Agent Desk', icon: path.join(root, 'assets/icon.png'),
     webPreferences: { preload: path.join(root, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  window.on('close', () => log('window-close-requested'));
+  window.on('closed', () => log('window-closed'));
+  window.on('unresponsive', () => log('window-unresponsive'));
+  window.on('responsive', () => log('window-responsive'));
+  window.webContents.on('render-process-gone', (_event, details) => log('renderer-gone', {reason:details.reason, exitCode:details.exitCode}));
+  window.webContents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => { if (isMainFrame) log('window-load-failed', {errorCode:code}); });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   await window.loadFile(path.join(root, 'index.html'));
+  log('window-loaded');
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { window?.show(); window?.focus(); });
+  diagnostics = new Diagnostics(path.join(app.getPath('userData'), 'logs'));
+  log('app-start', {version:app.getVersion(), electron:process.versions.electron, node:process.versions.node,
+    platform:process.platform, arch:process.arch, parentPID:process.ppid,
+    customDataHome:!!process.env.XDG_DATA_HOME, customConfigHome:!!process.env.XDG_CONFIG_HOME});
+  process.on('uncaughtExceptionMonitor', (error, origin) => log('uncaught-exception', {origin, ...diagnosticError(error)}));
+  process.on('exit', exitCode => log('process-exit', {exitCode}));
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { log('termination-signal', {signal}); app.quit(); });
+  app.on('child-process-gone', (_event, details) => log('child-process-gone', {type:details.type, reason:details.reason, exitCode:details.exitCode}));
+  app.on('quit', (_event, exitCode) => { clearInterval(diagnosticTimer); diagnostics.finish(exitCode); });
+  diagnosticTimer = setInterval(() => {
+    log('heartbeat', {rssBytes:process.memoryUsage().rss, runtimes:runtimes.size, pendingTurns:pendingTurns.size});
+    diagnostics.checkpoint();
+  }, 30000);
+  diagnosticTimer.unref();
+  app.on('second-instance', () => { log('second-instance'); window?.show(); window?.focus(); });
   app.whenReady().then(async () => {
+    log('app-ready');
     app.dock?.setIcon(path.join(root, 'assets/icon.png'));
     store = new Store(path.join(app.getPath('userData'), 'workspace'));
     await store.load();
@@ -137,13 +164,17 @@ else {
     await store.save();
     monitorTimer = setInterval(monitorSessions, 1200);
     monitorTimer.unref();
+    handle('open-logs', async () => {
+      const error = await shell.openPath(diagnostics.directory);
+      if (error) throw new Error('Could not open the diagnostic logs folder.');
+    });
     handle('set-keep-awake', enabled => {
       if (typeof enabled !== 'boolean') throw new Error('Keep awake must be on or off.');
       if (enabled && !keepAwakeActive()) awakeBlocker = powerSaveBlocker.start('prevent-display-sleep');
       if (!enabled) releaseKeepAwake();
       return keepAwakeActive();
     });
-    handle('workspace', async () => ({ ...store.data, sessions:store.data.sessions.filter(session => !session.discussionRoomID), rooms:discussions.summaries(), configSources: await discoverConfigFiles(store.data.settings, store.data.profiles, store.data.sessions), dataDirectory: store.directory, appVersion: app.getVersion(), keepAwake: keepAwakeActive() }));
+    handle('workspace', async () => ({ ...store.data, sessions:store.data.sessions.filter(session => !session.discussionRoomID), rooms:discussions.summaries(), configSources: await discoverConfigFiles(store.data.settings, store.data.profiles, store.data.sessions), dataDirectory: store.directory, logsDirectory:diagnostics.directory, appVersion: app.getVersion(), keepAwake: keepAwakeActive() }));
     handle('open-message-link', async (id, target) => {
       const link = await resolveMessageLink(target, store.session(id).directory);
       if (link.url) await shell.openExternal(link.url);
@@ -451,14 +482,15 @@ else {
       await store.save();
     });
     await createWindow();
-  }).catch(error => { dialog.showErrorBox('Could not open Agent Desk', error.message); app.quit(); });
+  }).catch(error => { log('startup-failed', diagnosticError(error)); dialog.showErrorBox('Could not open Agent Desk', error.message); app.quit(); });
   app.on('before-quit', event => {
     if (quitting) return;
     event.preventDefault();
     quitting = true;
+    log('quit-requested', {runtimes:runtimes.size, pendingTurns:pendingTurns.size});
     releaseKeepAwake();
     clearInterval(monitorTimer);
-    Promise.all([...runtimes.values()].map(engine => engine.stop())).finally(() => app.quit());
+    Promise.all([...runtimes.values()].map(engine => engine.stop())).catch(error => log('shutdown-error', diagnosticError(error))).finally(() => app.quit());
   });
-  app.on('window-all-closed', () => app.quit());
+  app.on('window-all-closed', () => { log('all-windows-closed'); app.quit(); });
 }

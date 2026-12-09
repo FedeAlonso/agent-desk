@@ -415,7 +415,56 @@ try {
   assert(await evaluate('document.querySelector(".brand").textContent.includes("Agent Desk")'));
   await evaluate('refresh()');
   assert.equal(await evaluate('document.querySelector(".version").textContent'), `v${expectedVersion}`);
-  if (unsupportedCheck) {
+  if (process.env.OPENCODE_DESK_TEST_DIAGNOSTICS_ONLY === '1') {
+    assert(initial.logsDirectory.startsWith(directory));
+    const logFile=path.join(initial.logsDirectory,'agent-desk.jsonl');
+    const markerFile=path.join(initial.logsDirectory,'last-run.json');
+    const records=async()=> (await readFile(logFile,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+    const waitForLog=async event=>{
+      for(let attempt=0;attempt<160;attempt++) {
+        if((await records()).some(entry=>entry.event===event)) return;
+        await sleep(250);
+      }
+      throw new Error(`Missing diagnostic event: ${event}`);
+    };
+    await waitForLog('window-loaded');
+    const profile=await evaluate(`window.desk.saveProfile({name:'Demo analyst',instructions:'PRIVATE_LOG_TEST_INSTRUCTIONS',repositories:[],model:'localtest/test',mcp:'{}'})`);
+    const session=await evaluate(`window.desk.createSession(${JSON.stringify(profile.id)},[],'Demo diagnostics')`);
+    await evaluate('refresh()');await evaluate(`selectSession(${JSON.stringify(session.id)})`);
+    await evaluate('document.querySelector("#prompt").value="PRIVATE_LOG_TEST_PROMPT";document.querySelector("#composer").requestSubmit()');
+    await waitUntil('!busy && !sending && document.querySelector("#messages").textContent.includes("Check complete")','diagnostic test response');
+    await evaluate('document.querySelector("#storage").click()');
+    assert(await evaluate('document.querySelector("#notice").textContent.includes("Open diagnostic logs")'));
+    await screenshot('diagnostic-logs-location');
+    await waitForLog('heartbeat');
+    const nativePID=(await records()).find(entry=>entry.event==='runtime-spawned').childPID;
+    assert(nativePID && nativePID!==child.pid && nativePID!==process.pid);
+    process.kill(nativePID,'SIGKILL');
+    await waitForLog('runtime-exited');
+    assert((await records()).some(entry=>entry.event==='runtime-exited' && entry.signal==='SIGKILL' && entry.expected===false));
+    socket.send(JSON.stringify({id:++sequence,method:'Page.crash'}));
+    await waitForLog('renderer-gone');
+    const stopped=new Promise(resolve=>child.once('exit',resolve));
+    child.kill('SIGTERM');await stopped;socket?.close();
+    assert((await records()).some(entry=>entry.event==='quit-requested'),'SIGTERM initiates a logged shutdown');
+    assert.equal(JSON.parse(await readFile(markerFile,'utf8')).clean,true);
+    await boot();await evaluate('refresh()');
+    await crash();
+    assert.equal(JSON.parse(await readFile(markerFile,'utf8')).clean,false);
+    await boot();await evaluate('refresh()');
+    await waitForLog('previous-run-interrupted');
+    await shutdown();
+    assert.equal(JSON.parse(await readFile(markerFile,'utf8')).clean,true);
+    const logText=await readFile(logFile,'utf8');
+    assert(!logText.includes('PRIVATE_LOG_TEST_'));
+    assert(!logText.includes('local-test'));
+    assert(!logText.includes(repository));
+    for(const event of ['app-start','app-ready','window-loaded','heartbeat','runtime-starting','runtime-spawned','runtime-ready','runtime-exited','renderer-gone','previous-run-interrupted','window-close-requested','window-closed','quit-requested','app-quit','process-exit']) {
+      assert((await records()).some(entry=>entry.event===event),event);
+    }
+    assert.deepEqual(errors,[]);
+    console.log(`PASS: Diagnostic lifecycle, heartbeat, renderer crash, unexpected OpenCode exit, SIGTERM, SIGKILL recovery, clean shutdown and privacy. Screenshots: ${directory}`);
+  } else if (unsupportedCheck) {
     await evaluate('refresh()');
     await evaluate('selectSession("existing-session")');
     const started = Date.now();
@@ -1387,6 +1436,7 @@ try {
   }
 } catch (error) {
   try {
+    if (child?.exitCode !== null || child?.signalCode) throw error;
     console.log('Desktop failure:', await evaluate('JSON.stringify({dialogs:[...document.querySelectorAll("dialog")].map(d=>({id:d.id,open:d.open})),roomError:document.querySelector("#room-create-error").textContent,roomSyncError:document.querySelector("#room-sync-error").textContent,room:typeof activeRoom!=="undefined"?activeRoom:null,sessionError:document.querySelector("#session-error").textContent,formError:document.querySelector("#form-error").textContent,notice:document.querySelector("#notice").textContent,title:document.querySelector("#title").textContent,sending,harnessLoading})'));
     await screenshot('failure');
     console.log(`Failure screenshot: ${directory}/failure.png`);

@@ -9,7 +9,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.mjs",
-    "check": "node --check main.mjs && node --check core.mjs && node --check harness.mjs && node --check v2.mjs && node --check activity.mjs && node --check renderer.js && node --check theme.js && node --check preload.cjs && node --check rooms.mjs && node --check rooms-ui.js",
+    "check": "node --check main.mjs && node --check core.mjs && node --check harness.mjs && node --check v2.mjs && node --check activity.mjs && node --check renderer.js && node --check theme.js && node --check preload.cjs && node --check rooms.mjs && node --check rooms-ui.js && node --check diagnostics.mjs",
     "dist": "electron-builder --publish never",
     "dist:mac": "electron-builder --mac --arm64 --x64 --publish never",
     "dist:win": "electron-builder --win --x64 --publish never",
@@ -43,6 +43,7 @@
       "harness.mjs",
       "v2.mjs",
       "activity.mjs",
+      "diagnostics.mjs",
       "theme.js",
       "assets/icon.png",
       "rooms.mjs",

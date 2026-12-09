@@ -249,3 +249,13 @@ Hover over a conversation message and open **⋮**, or right-click inside it. Ch
 Choose another active session, review or edit the shared text, and optionally tell the recipient what to do with it. Click **Send to session**. The destination uses its own model, mode, permissions, and context. If it is already working, the message joins its normal queue. The source session continues without a new agent turn. Archived destinations must be restored first.
 
 The delivered message includes the source session name, working directory, and an **Open original message** link. The link opens and highlights that message inside Agent Desk, including after a restart. Renaming a session does not break the link; deleting the original session leaves the shared text available but makes the link unavailable. History, files, and permissions are not copied to the recipient. Relative file paths are not rewritten; use the recorded source working directory to locate them.
+
+## Diagnostic logs
+
+Click the **ⓘ** next to **Local storage**, then **Open diagnostic logs**. On macOS the files live in `~/Library/Application Support/OpenCode Desk/logs/`; other platforms use the app's data folder plus `logs/`.
+
+`agent-desk.jsonl` records startup, app/Electron/OpenCode versions, process IDs, window close requests, clean shutdown, renderer failures, unresponsive windows and unexpected OpenCode exits. A heartbeat every 30 seconds records the main process's memory use and active-runtime counts. Errors retain status/error codes and app source positions, without raw error messages. Logs exclude conversations, session names, command output, environment values, credentials and clipboard content.
+
+The active log rotates at 2 MiB with two archives (approximately 6 MiB total). `last-run.json` records whether the app exited cleanly and the last heartbeat time. After a forced termination, the next startup writes `previous-run-interrupted`. SIGINT/SIGTERM are recorded when delivered to JavaScript; Electron/macOS may handle a signal directly, so the log may show a normal shutdown without naming the signal. A force kill, power loss or OS termination cannot always be attributed to an exact cause, but the last heartbeat and missing clean shutdown narrow down when it happened. Logging failures do not block AD from opening.
+
+Share the log files and the approximate time of an unexpected closure when reporting an issue. Backups and screenshots remain separate from these diagnostics.
