@@ -810,6 +810,63 @@ function setHarnessCollapsed(collapsed) {
 setHarnessCollapsed(localStorage.getItem('harness-collapsed') === 'true');
 $('#toggle-harness').onclick = () => setHarnessCollapsed(!$('#harness-controls').hidden);
 
+const composerResizer = $('#composer-resizer');
+let composerHeight = Number(localStorage.getItem('composer-height')) || 65;
+let composerDrag = null;
+function resizeComposer(height = composerHeight) {
+  const conversation = $('#conversation');
+  if (conversation.hidden) return;
+  const prompt = $('#prompt');
+  const outerHeight = node => {
+    if (node.hidden) return 0;
+    const style = getComputedStyle(node);
+    return node.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
+  };
+  const overhead = ['#requests', '#composer-resizer', '.harness-toggle-bar', '#harness-controls', '.persistence-note']
+    .reduce((sum, selector) => sum + outerHeight($(selector)), 0)
+    + outerHeight($('#composer')) - prompt.getBoundingClientRect().height;
+  const maximum = Math.max(65, Math.floor(conversation.clientHeight - overhead - 100));
+  const value = Math.max(65, Math.min(maximum, height));
+  prompt.style.height = `${value}px`;
+  composerResizer.setAttribute('aria-valuemin', '65');
+  composerResizer.setAttribute('aria-valuemax', String(maximum));
+  composerResizer.setAttribute('aria-valuenow', String(value));
+  return value;
+}
+function saveComposerHeight(value) {
+  composerHeight = value;
+  localStorage.setItem('composer-height', String(value));
+}
+composerResizer.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  event.preventDefault();
+  composerResizer.focus();
+  composerDrag = { pointerID:event.pointerId, y:event.clientY, height:$('#prompt').getBoundingClientRect().height };
+  composerResizer.setPointerCapture(event.pointerId);
+  composerResizer.classList.add('resizing');
+  document.body.classList.add('resizing-composer');
+});
+composerResizer.addEventListener('pointermove', event => {
+  if (composerDrag?.pointerID === event.pointerId) composerHeight = resizeComposer(composerDrag.height + composerDrag.y - event.clientY);
+});
+composerResizer.addEventListener('lostpointercapture', () => {
+  if (!composerDrag) return;
+  saveComposerHeight($('#prompt').getBoundingClientRect().height);
+  composerDrag = null;
+  composerResizer.classList.remove('resizing');
+  document.body.classList.remove('resizing-composer');
+});
+composerResizer.addEventListener('keydown', event => {
+  if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const current = $('#prompt').getBoundingClientRect().height;
+  saveComposerHeight(resizeComposer(event.key === 'Home' ? 65 : event.key === 'End' ? Infinity : current + (event.key === 'ArrowUp' ? 24 : -24)));
+});
+new ResizeObserver(() => resizeComposer()).observe($('#conversation'));
+new ResizeObserver(() => resizeComposer()).observe($('#harness-controls'));
+new ResizeObserver(() => resizeComposer()).observe($('#requests'));
+
+
 let copiedToastTimer;
 function copySelection() {
   const active = document.activeElement;

@@ -146,6 +146,8 @@ Published versions and their installers will be available from [GitHub Releases]
 
 ## Session models, modes and commands
 
+Drag the horizontal line above **Agent options** up or down to resize the writing area. The chosen height is remembered on this computer and adapts to smaller windows. Focus the line and use ↑/↓ to resize with the keyboard, or Home/End for the minimum/maximum height. **Agent options** still expands and collapses the model controls.
+
 The controls above the message box show the model selected for the **next message**, the OpenCode mode, and any variants exposed by that model. Models are listed from your configured OpenCode providers. Click refresh after changing provider configuration. Each assistant reply also shows the actual provider/model and agent reported by OpenCode.
 
 Choices are saved per session and survive closing the app. They do not change the saved agent profile or other sessions. Switching modes or models does not clear the conversation. Stop an active turn before changing controls.
