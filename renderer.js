@@ -1551,7 +1551,12 @@ $('#keep-awake').onclick = () => run(async () => {
   try { workspace.keepAwake = await api.setKeepAwake(button.getAttribute('aria-pressed') !== 'true'); renderKeepAwake(workspace.keepAwake); }
   finally { button.disabled = false; }
 });
-$('#storage').onclick = () => notice(`Application data: ${workspace.dataDirectory}\nConversations are also saved in OpenCode’s native storage. Back up both locations.`);
+$('#storage').onclick = () => {
+  notice(`Application data: ${workspace.dataDirectory}\nConversations are also saved in OpenCode’s native storage. Back up both locations.\nDiagnostic logs: ${workspace.logsDirectory}`);
+  const button = element('button', 'Open diagnostic logs', 'quiet');
+  button.onclick = () => run(() => api.openLogs());
+  $('#notice span').append(document.createElement('br'), button);
+};
 $('#import-md').onclick = () => run(async () => {
   const imported = await api.importMarkdown();
   if (!imported) return;
