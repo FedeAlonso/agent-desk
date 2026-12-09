@@ -204,8 +204,6 @@ async function boot() {
     } else if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails);
   };
   await command('Runtime.enable');
-  // Model an active test window without relying on the user's desktop focus.
-  await command('Emulation.setFocusEmulationEnabled', {enabled:true});
   await command('Page.bringToFront');
   for (let attempt = 0; attempt < 50; attempt++) {
     if (await evaluate('!!window.desk && document.readyState === "complete" && typeof refresh === "function"')) return;
@@ -225,6 +223,12 @@ async function evaluate(expression) {
   const result = await command('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
   if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
   return result.result.value;
+}
+async function focusTestWindow() {
+  await command('Page.bringToFront');
+  if (process.platform === 'darwin') execFileSync('/usr/bin/osascript', ['-l','JavaScript','-e',
+    `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${child.pid}).activateWithOptions(2)`]);
+  await evaluate('poll(selectedSession, selectionVersion)');
 }
 async function openAgentContext(id) {
   const point = await evaluate(`(() => {
@@ -1390,6 +1394,7 @@ try {
   assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === automatic.id).unread, true);
   assert.equal(await evaluate(`${unreadDot}.hidden`), false);
   await evaluate(`selectSession(${JSON.stringify(automatic.id)})`);
+  await focusTestWindow();
   await waitUntil(`!workspace.sessions.find(s => s.id === ${JSON.stringify(automatic.id)}).unread`, 'opening a completed conversation clears unread');
   assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === automatic.id).unread, false);
   const readFork = await evaluate(`window.desk.harnessAction(${JSON.stringify(automatic.id)}, 'fork', 'Read completion fork')`);
@@ -1406,6 +1411,7 @@ try {
   await evaluate('document.querySelector("#session-auto-approve").checked = true; document.querySelector("#session-auto-approve").dispatchEvent(new Event("change"))');
   await waitUntil(`document.querySelector('.session-row[data-session-id="${manual.id}"] .session-state').dataset.state === 'done' && !document.querySelector('#session-auto-approve').disabled`, 'enabling auto approvals resolves pending request');
   assert(!await evaluate('document.querySelector("#requests").textContent.includes("Approval required")'));
+  await focusTestWindow();
   await waitUntil(`!workspace.sessions.find(s => s.id === ${JSON.stringify(manual.id)}).unread`, 'completion in the visible session is already read');
   assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === manual.id).unread, false);
   const savedModes = JSON.parse(await readFile(path.join(initial.dataDirectory, 'workspace.json'), 'utf8'));
