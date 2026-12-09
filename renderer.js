@@ -810,6 +810,63 @@ function setHarnessCollapsed(collapsed) {
 setHarnessCollapsed(localStorage.getItem('harness-collapsed') === 'true');
 $('#toggle-harness').onclick = () => setHarnessCollapsed(!$('#harness-controls').hidden);
 
+const composerResizer = $('#composer-resizer');
+let composerHeight = Number(localStorage.getItem('composer-height')) || 65;
+let composerDrag = null;
+function resizeComposer(height = composerHeight) {
+  const conversation = $('#conversation');
+  if (conversation.hidden) return;
+  const prompt = $('#prompt');
+  const outerHeight = node => {
+    if (node.hidden) return 0;
+    const style = getComputedStyle(node);
+    return node.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
+  };
+  const overhead = ['#requests', '#composer-resizer', '.harness-toggle-bar', '#harness-controls', '.persistence-note']
+    .reduce((sum, selector) => sum + outerHeight($(selector)), 0)
+    + outerHeight($('#composer')) - prompt.getBoundingClientRect().height;
+  const maximum = Math.max(65, Math.floor(conversation.clientHeight - overhead - 100));
+  const value = Math.max(65, Math.min(maximum, height));
+  prompt.style.height = `${value}px`;
+  composerResizer.setAttribute('aria-valuemin', '65');
+  composerResizer.setAttribute('aria-valuemax', String(maximum));
+  composerResizer.setAttribute('aria-valuenow', String(value));
+  return value;
+}
+function saveComposerHeight(value) {
+  composerHeight = value;
+  localStorage.setItem('composer-height', String(value));
+}
+composerResizer.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  event.preventDefault();
+  composerResizer.focus();
+  composerDrag = { pointerID:event.pointerId, y:event.clientY, height:$('#prompt').getBoundingClientRect().height };
+  composerResizer.setPointerCapture(event.pointerId);
+  composerResizer.classList.add('resizing');
+  document.body.classList.add('resizing-composer');
+});
+composerResizer.addEventListener('pointermove', event => {
+  if (composerDrag?.pointerID === event.pointerId) composerHeight = resizeComposer(composerDrag.height + composerDrag.y - event.clientY);
+});
+composerResizer.addEventListener('lostpointercapture', () => {
+  if (!composerDrag) return;
+  saveComposerHeight($('#prompt').getBoundingClientRect().height);
+  composerDrag = null;
+  composerResizer.classList.remove('resizing');
+  document.body.classList.remove('resizing-composer');
+});
+composerResizer.addEventListener('keydown', event => {
+  if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const current = $('#prompt').getBoundingClientRect().height;
+  saveComposerHeight(resizeComposer(event.key === 'Home' ? 65 : event.key === 'End' ? Infinity : current + (event.key === 'ArrowUp' ? 24 : -24)));
+});
+new ResizeObserver(() => resizeComposer()).observe($('#conversation'));
+new ResizeObserver(() => resizeComposer()).observe($('#harness-controls'));
+new ResizeObserver(() => resizeComposer()).observe($('#requests'));
+
+
 let copiedToastTimer;
 function copySelection() {
   const active = document.activeElement;
@@ -1494,7 +1551,12 @@ $('#keep-awake').onclick = () => run(async () => {
   try { workspace.keepAwake = await api.setKeepAwake(button.getAttribute('aria-pressed') !== 'true'); renderKeepAwake(workspace.keepAwake); }
   finally { button.disabled = false; }
 });
-$('#storage').onclick = () => notice(`Application data: ${workspace.dataDirectory}\nConversations are also saved in OpenCode’s native storage. Back up both locations.`);
+$('#storage').onclick = () => {
+  notice(`Application data: ${workspace.dataDirectory}\nConversations are also saved in OpenCode’s native storage. Back up both locations.\nDiagnostic logs: ${workspace.logsDirectory}`);
+  const button = element('button', 'Open diagnostic logs', 'quiet');
+  button.onclick = () => run(() => api.openLogs());
+  $('#notice span').append(document.createElement('br'), button);
+};
 $('#import-md').onclick = () => run(async () => {
   const imported = await api.importMarkdown();
   if (!imported) return;
@@ -1530,7 +1592,7 @@ function quoteFilePath(filename) {
   const fence = '`'.repeat(Math.max(0, ...runs.map(run => run.length)) + 1);
   return runs.length ? `${fence} ${filename} ${fence}` : `${fence}${filename}${fence}`;
 }
-async function insertFileReferences(files) {
+async function insertFileReferences(files, resolvePaths = () => api.localFilePaths(files)) {
   if (!selectedSession) throw new Error('Open a conversation before adding file paths.');
   if (resolvingFiles || sending) throw new Error('Wait for the current paths or message to finish.');
   if (!files.length) return;
@@ -1540,8 +1602,8 @@ async function insertFileReferences(files) {
   const selection = [prompt.selectionStart, prompt.selectionEnd];
   resolvingFiles = true; controls();
   try {
-    const paths = await api.localFilePaths(files);
-    if (selectedSession !== id) throw new Error('The conversation changed. Drop the files again in the intended conversation.');
+    const paths = await resolvePaths();
+    if (selectedSession !== id) throw new Error('The conversation changed. Add the files again in the intended conversation.');
     const [start, end] = prompt.value === original ? selection : [prompt.selectionStart, prompt.selectionEnd];
     const before = prompt.value.slice(0, start);
     const after = prompt.value.slice(end);
@@ -1556,6 +1618,18 @@ async function insertFileReferences(files) {
 }
 $('#add-file-paths').onclick = () => { $('#file-path-picker').value = ''; $('#file-path-picker').click(); };
 $('#file-path-picker').onchange = () => run(() => insertFileReferences([...$('#file-path-picker').files]));
+$('#prompt').addEventListener('paste', event => {
+  const images = [...(event.clipboardData?.files || [])].filter(file => file.type.startsWith('image/'));
+  if (!images.length) return;
+  event.preventDefault();
+  const id = selectedSession;
+  run(() => insertFileReferences(images, async () => {
+    if (images.length > 8 || images.some(image => image.size > 20 * 1024 * 1024)) throw new Error('Paste up to 8 images, each smaller than 20 MB.');
+    const paths = [];
+    for (const image of images) paths.push(await api.pasteImage(id, new Uint8Array(await image.arrayBuffer())));
+    return paths;
+  }));
+});
 const hasDraggedFiles = event => [...(event.dataTransfer?.types || [])].includes('Files');
 let fileDragDepth = 0;
 function clearFileDrag() { fileDragDepth = 0; $('#conversation').classList.remove('dragging-files'); }

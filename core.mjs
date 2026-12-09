@@ -7,6 +7,7 @@ const execFileAsync = promisify(execFile);
 import { homedir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { diagnosticError } from './diagnostics.mjs';
 import { requestV2, nativeConfig } from './v2.mjs';
 
 export function sharedMessage(source, messageID, text, instruction = '') {
@@ -325,9 +326,11 @@ export function assertSupportedOpenCodeVersion(output) {
 }
 
 export class Runtime {
-  constructor({ binary = findBinary(), profile, cwd = profile.contextDirectory || profile.repositories?.[0] }) {
+  constructor({ binary = findBinary(), profile, cwd = profile.contextDirectory || profile.repositories?.[0], diagnostic = () => {} }) {
     if (!cwd) throw new Error('A session working directory is required.');
     this.binary = binary;
+    this.diagnostic = diagnostic;
+    this.stopping = false;
     this.profile = profile;
     this.cwd = cwd;
     this.password = randomBytes(24).toString('hex');
@@ -338,7 +341,9 @@ export class Runtime {
   async start() {
     if (this.url) return;
     if (this.starting) return this.starting;
-    this.starting = this.launch();
+    this.stopping = false;
+    this.diagnostic('runtime-starting');
+    this.starting = this.launch().catch(error => { this.diagnostic('runtime-start-failed', diagnosticError(error)); throw error; });
     try { await this.starting; } finally { this.starting = null; }
   }
   async launch() {
@@ -360,20 +365,22 @@ export class Runtime {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       this.child = child;
+      this.diagnostic('runtime-spawned', {childPID:child.pid, version:this.version});
       let output = '';
       const timer = setTimeout(() => {
         child.kill(); reject(new Error('OpenCode took too long to start. Check its configuration and providers.'));
       }, 30000);
       const fail = error => { clearTimeout(timer); reject(error); };
       child.once('error', () => fail(new Error(`Could not run OpenCode at ${this.binary}. Set OPENCODE_BINARY or install OpenCode.`)));
-      child.once('exit', code => {
+      child.once('exit', (code, signal) => {
+        this.diagnostic('runtime-exited', {childPID:child.pid, exitCode:code, signal, expected:this.stopping});
         if (this.child === child) { this.url = null; this.child = null; }
         fail(new Error(`OpenCode exited (${code}). ${output.slice(-1600)}`));
       });
       const receive = chunk => {
         output = (output + chunk.toString()).slice(-12000);
         const match = output.match(/(?:opencode )?server listening on (http:\/\/127\.0\.0\.1:\d+)/);
-        if (match) { clearTimeout(timer); this.url = match[1]; resolve(); }
+        if (match && !this.url) { clearTimeout(timer); this.url = match[1]; this.diagnostic('runtime-ready', {childPID:child.pid}); resolve(); }
       };
       child.stdout.on('data', receive);
       child.stderr.on('data', receive);
@@ -396,12 +403,14 @@ export class Runtime {
     if (!response.ok) {
       const error = new Error(`OpenCode ${response.status}: ${(await response.text()).slice(0, 1000)}`);
       error.status = response.status;
+      this.diagnostic('runtime-http-error', {httpStatus:response.status, method});
       throw error;
     }
     if (response.status === 204) return null;
     return response.json();
   }
   async stop() {
+    this.stopping = true;
     const child = this.child;
     this.url = null;
     if (!child || child.exitCode !== null) return;

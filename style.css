@@ -455,6 +455,7 @@ h1 {
   font-weight:500;
 }
 #composer {
+  flex-shrink:0;
   margin:0 var(--conversation-gutter);
   border:1px solid var(--dialog-border);
   background:var(--surface);
@@ -467,7 +468,7 @@ h1 {
   padding:0;
   resize:none;
   min-height:65px;
-  max-height:200px;
+  max-height:none;
 }
 #prompt:focus-visible {
   outline:0;
@@ -817,11 +818,11 @@ body.context-collapsed .context { display:none; }
 
 .harness-toggle-bar {
   display:flex; justify-content:center; flex-shrink:0;
-  height:12px; margin-top:8px; border-top:1px solid var(--border);
+  height:26px; align-items:center;
 }
 #toggle-harness {
   display:flex; align-items:center; justify-content:center;
-  position:relative; top:-10px; height:20px; gap:8px;
+  height:20px; gap:8px;
   padding:0 10px; border:0; border-radius:3px;
   background:var(--bg); color:var(--muted); font-size:10px;
 }
@@ -1025,3 +1026,14 @@ body.discussion-open .context, body.discussion-open main > header { display:none
 .room-participant-requests .request { margin:0 0 8px; }
 .room-tool { margin:8px 0; font-size:12px; color:var(--muted); }
 .room-tool pre { max-height:180px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; }
+
+#composer-resizer {
+  flex:0 0 10px; position:relative; cursor:ns-resize; touch-action:none;
+}
+#composer-resizer::before {
+  content:""; position:absolute; inset:4px 0 auto; height:1px; background:var(--border);
+}
+#composer-resizer:hover::before, #composer-resizer:focus-visible::before,
+#composer-resizer.resizing::before { background:var(--accent); height:2px; }
+#composer-resizer:focus-visible { outline:0; }
+body.resizing-composer, body.resizing-composer * { cursor:ns-resize !important; user-select:none !important; }
