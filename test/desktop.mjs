@@ -1192,6 +1192,8 @@ try {
   assert.deepEqual(withContext.sessions[0].profile.repositories, []);
   assert.deepEqual(withContext.sessions[0].extraContext, []);
   await evaluate('document.querySelector("#prompt").value = "Read the context note"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('!busy && !sending && document.querySelectorAll("#messages .tool").length > 0', 'context file read completed');
+  await evaluate('document.querySelectorAll("#messages .tool").forEach(tool => { tool.open = true; })');
   await waitUntil('document.querySelector("#messages").textContent.includes("CONTEXT_NOTE_AVAILABLE")', 'supporting context file read');
   assert.equal((await evaluate('window.desk.workspace()')).sessions[0].title, withContext.sessions[0].title);
   await screenshot('context-folder');
