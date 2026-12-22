@@ -423,7 +423,90 @@ try {
   assert(await evaluate('document.querySelector(".brand").textContent.includes("Agent Desk")'));
   await evaluate('refresh()');
   assert.equal(await evaluate('document.querySelector(".version").textContent'), `v${expectedVersion}`);
-  if (process.env.OPENCODE_DESK_TEST_COMPOSER_ONLY === '1') {
+  if (process.env.OPENCODE_DESK_TEST_RESIZE_ONLY === '1') {
+    await evaluate(String.raw`
+      clearTimeout(activityTimer);clearTimeout(pollTimer);
+      selectedSession='resize-demo';busy=true;setContextCollapsed(true);setHarnessCollapsed(true);
+      const profile={id:'resize-profile',name:'Demo analyst',instructions:'Review a synthetic build report.',repositories:[],model:'localtest/test',mcp:{}};
+      workspace.profiles=[profile];workspace.sessions=[{id:selectedSession,title:'Long-running build review',profile,createdAt:new Date().toISOString(),activity:'working'}];
+      harness={models:[{key:'localtest/test',name:'Demo model',provider:'Local test provider',variants:[]}],modes:[{name:'desk',label:'Build'}],commands:[],selection:{agent:'desk',model:'localtest/test',variant:''}};
+      renderSidebar();document.querySelector('#welcome').hidden=true;document.querySelector('#conversation').hidden=false;
+      document.querySelector('#title').textContent='Long-running build review';document.querySelector('#breadcrumb').textContent='SYNTHETIC PERFORMANCE TEST';
+      controls();
+      globalThis.resizeFixture=Array.from({length:850},(_,index)=>({info:{id:'message-'+index,role:index%6===0?'user':'assistant',agent:'desk',providerID:'localtest',modelID:'test',time:{created:1700000000000+index*1000,completed:1700000000000+index*1000+800}},parts:index%6===0?[{type:'text',text:'Review the build status and explain the failures.'}]:[
+        {type:'reasoning',id:'thought-'+index,text:('Check build metadata and compare the latest result with the previous run.\n').repeat(8),time:{created:1700000000000+index*1000,completed:1700000000000+index*1000+400}},
+        ...(index%2?[{type:'tool',id:'tool-'+index,tool:'shell',state:{status:'completed',input:{command:'Inspect a synthetic build report'},output:('A sample check passed. Details: /tmp/demo/report.md and https://example.com/build/42\n').repeat(65)},time:{created:1700000000000+index*1000,completed:1700000000000+index*1000+600}}]:[]),
+        {type:'text',text:('### Build findings\n\n- **Result:** check completed successfully.\n- Review [report](https://example.com/build/42) and reports/demo.md.\n\n').repeat(4)}]}));
+    `);
+    await command('Performance.enable');
+    const measure=async expression=>{
+      const before=(await command('Performance.getMetrics')).metrics;
+      const wall=await evaluate(`(()=>{const start=performance.now();${expression};document.body.getBoundingClientRect();return performance.now()-start})()`);
+      const after=(await command('Performance.getMetrics')).metrics;
+      return {wallMs:wall,...Object.fromEntries(['LayoutDuration','RecalcStyleDuration','ScriptDuration','TaskDuration','Nodes'].map(name=>[name,after.find(m=>m.name===name).value-(before.find(m=>m.name===name)?.value||0)]))};
+    };
+    const initialRender=await measure('renderMessages(resizeFixture)');
+    await sleep(250);
+    const streaming=[];
+    for(let i=0;i<3;i++) streaming.push(await measure(`resizeFixture.at(-1).parts.at(-1).text+=' Live update.';renderMessages(resizeFixture)`));
+    assert(await evaluate(`(()=>{
+      globalThis.cachedEntry=document.querySelector('[data-scroll-id="message-1"]');
+      globalThis.cachedHeading=cachedEntry.parentElement.querySelector('.message-label');
+      const tool=cachedEntry.querySelector('.tool'), thought=cachedEntry.querySelector('.thought');
+      if(tool.querySelector('pre') || thought.querySelector('.thought-text')) return false;
+      tool.open=true;thought.open=true;return true;
+    })()`),'closed activities defer their bodies');
+    await sleep(50);
+    assert(await evaluate(`(()=>{
+      if(!cachedEntry.querySelector('.tool pre') || !cachedEntry.querySelector('.thought-text')) return false;
+      const text=cachedEntry.querySelector('.message-text h3').firstChild;
+      const range=document.createRange();range.selectNodeContents(text);
+      getSelection().removeAllRanges();getSelection().addRange(range);
+      const selected=getSelection().toString();
+      const scroller=document.querySelector('#messages');scroller.scrollTop=scroller.scrollHeight/2;
+      const view=captureSessionView();
+      resizeFixture.at(-1).parts.at(-1).text+=' Retain existing content.';renderMessages(resizeFixture);
+      const after=captureSessionView();
+      return cachedEntry===document.querySelector('[data-scroll-id="message-1"]') &&
+        cachedHeading===cachedEntry.parentElement.querySelector('.message-label') &&
+        getSelection().toString()===selected && cachedEntry.querySelector('.tool').open &&
+        after.anchor===view.anchor && Math.abs(after.offset-view.offset)<2;
+    })()`),'streaming retains nodes, selection, expanded bodies and scroll anchor');
+    assert(await evaluate(`(()=>{
+      const scroller=document.querySelector('#messages'), entries=[...scroller.querySelectorAll('.message-entry')];
+      for(const fraction of [0,.25,.5,.75,1]){
+        scroller.scrollTop=(scroller.scrollHeight-scroller.clientHeight)*fraction;
+        const top=scroller.getBoundingClientRect().top+40;
+        if(firstVisibleMessage(entries,top)!==entries.find(node=>node.getBoundingClientRect().bottom>top))return false;
+      }
+      resizeFixture.at(-1).parts.at(-1).text+=' Follow the latest.';renderMessages(resizeFixture);
+      return captureSessionView().atBottom;
+    })()`),'date lookup matches visible entries and streaming follows the bottom');
+    const metricsBefore=(await command('Performance.getMetrics')).metrics;
+    await evaluate('globalThis.resizeGaps=[];globalThis.resizePrevious=performance.now();globalThis.resizeFrames=0;globalThis.resizeWatch=()=>{const now=performance.now();resizeGaps.push(now-resizePrevious);resizePrevious=now;if(++resizeFrames<180)requestAnimationFrame(resizeWatch)};requestAnimationFrame(resizeWatch)');
+    for(let i=0;i<12;i++){
+      await command('Emulation.setDeviceMetricsOverride',{width:i%2?1460:1100,height:i%2?1000:720,deviceScaleFactor:1,mobile:false});
+      await evaluate(`resizeFixture.at(-1).parts.at(-1).text+=' Updating.';renderMessages(resizeFixture)`);
+      await sleep(16);
+    }
+    await sleep(200);
+    const metricsAfter=(await command('Performance.getMetrics')).metrics;
+    const resizeMetrics=Object.fromEntries(['LayoutDuration','RecalcStyleDuration','ScriptDuration','TaskDuration'].map(name=>[name,metricsAfter.find(m=>m.name===name).value-metricsBefore.find(m=>m.name===name).value]));
+    const gaps=await evaluate('resizeGaps');
+    await screenshot('resize-large-history');
+    assert.equal(await evaluate('document.querySelectorAll("#messages .message-entry").length'),850);
+    assert(await evaluate('document.body.getBoundingClientRect().width===innerWidth && document.body.getBoundingClientRect().height===innerHeight'));
+    assert(await evaluate(`(()=>{
+      const trimmed=resizeFixture.slice(0,8).reverse();renderMessages(trimmed);
+      const ids=[...document.querySelectorAll('#messages .message-entry')].map(node=>node.dataset.scrollId);
+      if(JSON.stringify(ids)!==JSON.stringify(trimmed.map(message=>message.info.id)))return false;
+      const old=document.querySelector('#messages .message-entry');
+      selectedSession='different-resize-session';renderMessages(trimmed);
+      return old!==document.querySelector('#messages .message-entry');
+    })()`),'reordering removes obsolete entries and sessions never share cached nodes');
+    console.log(JSON.stringify({initialRender,streaming,resizeMetrics,maxFrameGapMs:Math.max(...gaps),frames:gaps.length,screenshots:directory}));
+    assert.deepEqual(errors,[]);
+  } else if (process.env.OPENCODE_DESK_TEST_COMPOSER_ONLY === '1') {
     const profile = await evaluate(`window.desk.saveProfile({name:'Release analyst',instructions:'Review the release plan.',repositories:[],model:'localtest/test',mcp:'{}'})`);
     const session = await evaluate(`window.desk.createSession(${JSON.stringify(profile.id)},[],'Release planning')`);
     await evaluate('refresh()');
@@ -927,7 +1010,10 @@ try {
   assert.equal(await evaluate('document.querySelectorAll("#messages pre a").length'), 0);
   assert.equal(await evaluate('document.querySelector("#messages code a").textContent'), 'reports/latest.html');
   assert.equal(await evaluate('document.querySelectorAll("#messages input[type=checkbox]:disabled").length'), 2);
+  assert.equal(await evaluate('document.querySelector("#messages .thought h3")'), null);
+  await evaluate('document.querySelector("#messages .thought").open = true');
   assert.equal(await evaluate('document.querySelector("#messages .thought h3").textContent'), 'Investigation');
+  await evaluate('document.querySelector("#messages .thought").open = false');
   await evaluate('document.querySelector("#messages").scrollTop = 0; document.querySelector("#toggle-harness").click()');
   await screenshot('markdown-light');
   await command('Emulation.setDeviceMetricsOverride', { width:2400, height:1100, deviceScaleFactor:1, mobile:false });
