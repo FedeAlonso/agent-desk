@@ -810,6 +810,63 @@ function setHarnessCollapsed(collapsed) {
 setHarnessCollapsed(localStorage.getItem('harness-collapsed') === 'true');
 $('#toggle-harness').onclick = () => setHarnessCollapsed(!$('#harness-controls').hidden);
 
+const composerResizer = $('#composer-resizer');
+let composerHeight = Number(localStorage.getItem('composer-height')) || 65;
+let composerDrag = null;
+function resizeComposer(height = composerHeight) {
+  const conversation = $('#conversation');
+  if (conversation.hidden) return;
+  const prompt = $('#prompt');
+  const outerHeight = node => {
+    if (node.hidden) return 0;
+    const style = getComputedStyle(node);
+    return node.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
+  };
+  const overhead = ['#requests', '#composer-resizer', '.harness-toggle-bar', '#harness-controls', '.persistence-note']
+    .reduce((sum, selector) => sum + outerHeight($(selector)), 0)
+    + outerHeight($('#composer')) - prompt.getBoundingClientRect().height;
+  const maximum = Math.max(65, Math.floor(conversation.clientHeight - overhead - 100));
+  const value = Math.max(65, Math.min(maximum, height));
+  prompt.style.height = `${value}px`;
+  composerResizer.setAttribute('aria-valuemin', '65');
+  composerResizer.setAttribute('aria-valuemax', String(maximum));
+  composerResizer.setAttribute('aria-valuenow', String(value));
+  return value;
+}
+function saveComposerHeight(value) {
+  composerHeight = value;
+  localStorage.setItem('composer-height', String(value));
+}
+composerResizer.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  event.preventDefault();
+  composerResizer.focus();
+  composerDrag = { pointerID:event.pointerId, y:event.clientY, height:$('#prompt').getBoundingClientRect().height };
+  composerResizer.setPointerCapture(event.pointerId);
+  composerResizer.classList.add('resizing');
+  document.body.classList.add('resizing-composer');
+});
+composerResizer.addEventListener('pointermove', event => {
+  if (composerDrag?.pointerID === event.pointerId) composerHeight = resizeComposer(composerDrag.height + composerDrag.y - event.clientY);
+});
+composerResizer.addEventListener('lostpointercapture', () => {
+  if (!composerDrag) return;
+  saveComposerHeight($('#prompt').getBoundingClientRect().height);
+  composerDrag = null;
+  composerResizer.classList.remove('resizing');
+  document.body.classList.remove('resizing-composer');
+});
+composerResizer.addEventListener('keydown', event => {
+  if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const current = $('#prompt').getBoundingClientRect().height;
+  saveComposerHeight(resizeComposer(event.key === 'Home' ? 65 : event.key === 'End' ? Infinity : current + (event.key === 'ArrowUp' ? 24 : -24)));
+});
+new ResizeObserver(() => resizeComposer()).observe($('#conversation'));
+new ResizeObserver(() => resizeComposer()).observe($('#harness-controls'));
+new ResizeObserver(() => resizeComposer()).observe($('#requests'));
+
+
 let copiedToastTimer;
 function copySelection() {
   const active = document.activeElement;
@@ -853,7 +910,7 @@ function refreshActivityDurations(now = Date.now()) {
   document.querySelectorAll('.activity-duration').forEach(node => {
     const elapsed = Math.max(0, (Number(node.dataset.end ?? now) - Number(node.dataset.start)) / 1000);
     const label = elapsed < 60 ? `${elapsed.toFixed(1)}s` : `${Math.floor(elapsed / 60)}m ${Math.floor(elapsed % 60)}s`;
-    node.textContent = ` · ${label}`;
+    if (node.textContent !== ` · ${label}`) node.textContent = ` · ${label}`;
   });
 }
 const messageDateFormat = new Intl.DateTimeFormat('en-GB', { day:'2-digit', month:'short', year:'numeric' });
@@ -872,15 +929,27 @@ function messageTimestamp(created) {
   node.append(element('span', messageShortDateFormat.format(date), 'message-date'), element('span', messageClockFormat.format(date), 'message-clock'));
   return node;
 }
+function firstVisibleMessage(entries, top) {
+  let low = 0, high = entries.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (entries[middle].getBoundingClientRect().bottom <= top) low = middle + 1;
+    else high = middle;
+  }
+  return entries[low];
+}
 function updateConversationDate() {
   const scroller = $('#messages');
   const badge = scroller.querySelector('.conversation-date');
   if (!badge) return;
   const top = scroller.getBoundingClientRect().top + 40;
   const entries = [...scroller.querySelectorAll('.message-entry')];
-  const current = entries.find(entry => entry.getBoundingClientRect().bottom > top) || entries.at(-1);
+  const current = firstVisibleMessage(entries, top) || entries.at(-1);
   badge.hidden = !current?.dataset.created;
-  if (current?.dataset.created) badge.firstChild.textContent = messageDateFormat.format(Number(current.dataset.created));
+  if (current?.dataset.created) {
+    const label = messageDateFormat.format(Number(current.dataset.created));
+    if (badge.firstChild.textContent !== label) badge.firstChild.textContent = label;
+  }
 }
 let conversationDateFrame;
 function scheduleConversationDate() {
@@ -904,7 +973,7 @@ function readSessionView(id) {
 function captureSessionView() {
   const scroller = $('#messages');
   const top = scroller.getBoundingClientRect().top;
-  const anchor = [...scroller.querySelectorAll('.message-entry[data-scroll-id]')].find(entry => entry.getBoundingClientRect().bottom > top);
+  const anchor = firstVisibleMessage(scroller.querySelectorAll('.message-entry[data-scroll-id]'), top);
   return { top:scroller.scrollTop, atBottom:scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 24,
     anchor:anchor?.dataset.scrollId || null, offset:anchor ? top - anchor.getBoundingClientRect().top : 0,
     expanded:[...scroller.querySelectorAll('details[open][data-activity-id]')].map(node=>node.dataset.activityId) };
@@ -929,20 +998,46 @@ function restoreSessionView(view) {
   const anchor = [...scroller.querySelectorAll('.message-entry[data-scroll-id]')].find(entry => entry.dataset.scrollId === view.anchor);
   scroller.scrollTop = anchor ? scroller.scrollTop + anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top + view.offset : view.top;
 }
+// Preserve unchanged nodes, including expanded activity bodies and text selection.
+function reconcileMessageChildren(parent, children) {
+  const keep = new Set(children);
+  for (const child of [...parent.childNodes]) if (!keep.has(child)) child.remove();
+  let next = parent.firstChild;
+  for (const child of children) {
+    if (child === next) next = next.nextSibling;
+    else parent.insertBefore(child, next);
+  }
+}
+function renderActivityBody(details, render) {
+  let rendered = false;
+  const show = () => {
+    if (!details.open || rendered) return;
+    rendered = true;
+    render();
+  };
+  details.addEventListener('toggle', show);
+  show();
+}
 function renderMessages(messages) {
   const scroller = $('#messages');
   const view = renderedSessionID === selectedSession ? captureSessionView() : readSessionView(selectedSession);
   const openActivities = new Set(view?.expanded || []);
-  scroller.replaceChildren();
-  const dateBadge = element('div', undefined, 'conversation-date');
-  dateBadge.setAttribute('aria-live', 'off'); dateBadge.hidden = true;
-  dateBadge.append(element('span')); scroller.append(dateBadge);
+  const reuse = renderedSessionID === selectedSession;
+  const entries = new Map(reuse ? [...scroller.querySelectorAll('.message-entry')].map(node => [node.dataset.scrollId, node]) : []);
+  const articles = new Map(reuse ? [...scroller.querySelectorAll('article[data-group-id]')].map(node => [node.dataset.groupId, node]) : []);
+  const dateBadge = (reuse && scroller.querySelector('.conversation-date')) || element('div', undefined, 'conversation-date');
+  dateBadge.setAttribute('aria-live', 'off');
+  if (!dateBadge.firstChild) { dateBadge.hidden = true; dateBadge.append(element('span')); }
+  const children = [dateBadge];
+  const groups = [];
   if (!messages.length) {
     const empty = element('div', undefined, 'empty-chat');
     empty.append(element('h2', 'Let’s get started.'), element('p', 'Your agent’s instructions and repositories are ready.'));
-    scroller.append(empty);
+    children.push(empty);
   }
   let article;
+  let group;
+  let groupChildren;
   let counter;
   let commands = 0;
   let thoughts = 0;
@@ -956,35 +1051,57 @@ function renderMessages(messages) {
     const identity = assistant && !Object.values(reported).some(Boolean) && previousIdentity ? previousIdentity : reported;
     const continuation = assistant && previousIdentity && (!day || !previousDay || day === previousDay) && JSON.stringify(identity) === JSON.stringify(previousIdentity);
     if (!continuation) {
-      article = element('article', undefined, `message ${message.info.role}`);
+      const groupID = String(message.info.id || messageIndex);
+      article = articles.get(groupID) || element('article', undefined, `message ${message.info.role}`);
+      article.className = `message ${message.info.role}`;
+      article.dataset.groupId = groupID;
+      groupChildren = [];
+      group = {article, children:groupChildren};
+      groups.push(group);
       const label = assistant ? ['Agent', identity.agent,
         identity.providerID && identity.modelID ? selectedModelLabel(`${identity.providerID}/${identity.modelID}`) : ''].filter(Boolean).join(' · ') : 'You';
-      const heading = element('div', label, 'message-label');
-      if (message.info.queued) {
-        heading.append(element('span', 'Queued', 'queued-label'));
-        const resume = element('button', 'Continue', 'quiet resume-message');
-        resume.type = 'button';
-        resume.hidden = busy;
-        resume.onclick = () => run(async () => {
-          resume.disabled = true;
-          try { await api.resumeMessage(selectedSession, message.info.id); await poll(selectedSession, selectionVersion); }
-          finally { resume.disabled = false; }
-        });
-        heading.append(resume);
+      const headingSignature = JSON.stringify([label, !!message.info.queued, message.info.queued && busy]);
+      let heading = article.querySelector(':scope > .message-label');
+      if (heading?.renderSignature !== headingSignature) {
+        heading = element('div', label, 'message-label');
+        heading.renderSignature = headingSignature;
+        if (message.info.queued) {
+          heading.append(element('span', 'Queued', 'queued-label'));
+          const resume = element('button', 'Continue', 'quiet resume-message');
+          resume.type = 'button';
+          resume.hidden = busy;
+          resume.onclick = () => run(async () => {
+            resume.disabled = true;
+            try { await api.resumeMessage(selectedSession, message.info.id); await poll(selectedSession, selectionVersion); }
+            finally { resume.disabled = false; }
+          });
+          heading.append(resume);
+        }
       }
-      article.append(heading);
-      counter = assistant ? element('div', undefined, 'activity-summary') : null;
+      groupChildren.push(heading);
+      counter = assistant ? article.querySelector(':scope > .activity-summary') || element('div', undefined, 'activity-summary') : null;
+      group.counter = counter;
       commands = 0; thoughts = 0;
-      if (counter) { counter.hidden = true; article.append(counter); }
-      scroller.append(article);
+      if (counter) groupChildren.push(counter);
+      children.push(article);
     }
     previousIdentity = assistant ? identity : null;
     previousDay = assistant ? day || previousDay : day;
+    const key = String(message.info.id || messageIndex);
+    const active = busy && (messageIndex === messages.length - 1 || message.parts.some(part => part.type === 'tool' && part.state?.status === 'running'));
+    const signature = JSON.stringify([message, active]);
+    const previous = entries.get(key);
+    commands += message.parts.filter(part => part.type === 'tool').length;
+    thoughts += assistant ? message.parts.filter(part => part.type === 'reasoning').length : 0;
+    group.commands = commands;
+    group.thoughts = thoughts;
+    if (previous?.renderSignature === signature) { groupChildren.push(previous); continue; }
     const entry = element('div', undefined, 'message-entry');
-    entry.dataset.scrollId = String(message.info.id || messageIndex);
+    entry.dataset.scrollId = key;
+    entry.renderSignature = signature;
     const content = element('div', undefined, 'message-content');
     if (created) { entry.dataset.created = created; entry.classList.add('has-timestamp'); entry.append(messageTimestamp(created)); }
-    entry.append(content); article.append(entry);
+    entry.append(content); groupChildren.push(entry);
     const shareText = message.parts.filter(part => part.type === 'text' && !part.synthetic).map(part => part.text || '').join('\n\n').trim();
     if (message.info.id && (shareText || message.parts.some(part => part.type === 'reasoning' && part.text))) {
       const action = element('button', '⋮', 'icon message-menu-toggle');
@@ -1000,7 +1117,6 @@ function renderMessages(messages) {
       const activityID = `${message.info.id || messageIndex}:${part.id || partIndex}`;
       if (part.type === 'text' && !part.synthetic && part.text) content.append(assistant ? markdownText(part.text, 'message-text') : linkedText('p', part.text, 'message-text'));
       if (assistant && part.type === 'reasoning') {
-        thoughts++;
         const thought = element('details', undefined, 'thought');
         thought.dataset.activityId = activityID;
         thought.open = openActivities.has(activityID);
@@ -1010,11 +1126,11 @@ function renderMessages(messages) {
         if (duration) summary.append(duration);
         const preview = textPreview(part.text);
         if (preview) summary.append(element('span', preview, 'thought-preview'));
-        thought.append(summary, part.text ? markdownText(part.text, 'thought-text') : element('p', running ? 'Thinking…' : 'No reasoning text available.', 'thought-text'));
+        thought.append(summary);
+        renderActivityBody(thought, () => thought.append(part.text ? markdownText(part.text, 'thought-text') : element('p', running ? 'Thinking…' : 'No reasoning text available.', 'thought-text')));
         content.append(thought);
       }
       if (part.type === 'tool') {
-        commands++;
         const tool = element('details', undefined, 'tool');
         tool.dataset.activityId = activityID;
         tool.open = openActivities.has(activityID);
@@ -1024,18 +1140,26 @@ function renderMessages(messages) {
         const preview = toolPreview(part);
         if (preview) summary.append(element('span', preview, 'tool-preview'));
         tool.append(summary);
-        if (part.state?.input) tool.append(element('pre', JSON.stringify(part.state.input, null, 2)));
-        if (part.state?.output) tool.append(linkedText('pre', part.state.output));
-        if (part.state?.error) tool.append(element('pre', part.state.error));
+        renderActivityBody(tool, () => {
+          if (part.state?.input) tool.append(element('pre', JSON.stringify(part.state.input, null, 2)));
+          if (part.state?.output) tool.append(linkedText('pre', part.state.output));
+          if (part.state?.error) tool.append(element('pre', part.state.error));
+        });
         content.append(tool);
       }
     }
-    if (counter) {
-      counter.hidden = !commands && !thoughts;
-      counter.textContent = [commands && `${commands} command${commands === 1 ? '' : 's'}`, thoughts && `${thoughts} thought${thoughts === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
-    }
     if (message.info.error) content.append(element('p', message.info.error.data?.message || JSON.stringify(message.info.error), 'message-error'));
   }
+  for (const group of groups) {
+    if (group.counter) {
+      const {commands, thoughts} = group;
+      const label = [commands && `${commands} command${commands === 1 ? '' : 's'}`, thoughts && `${thoughts} thought${thoughts === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
+      group.counter.hidden = !label;
+      if (group.counter.textContent !== label) group.counter.textContent = label;
+    }
+    reconcileMessageChildren(group.article, group.children);
+  }
+  reconcileMessageChildren(scroller, children);
   refreshActivityDurations();
   restoreSessionView(view);
   renderedSessionID = selectedSession;
@@ -1494,7 +1618,12 @@ $('#keep-awake').onclick = () => run(async () => {
   try { workspace.keepAwake = await api.setKeepAwake(button.getAttribute('aria-pressed') !== 'true'); renderKeepAwake(workspace.keepAwake); }
   finally { button.disabled = false; }
 });
-$('#storage').onclick = () => notice(`Application data: ${workspace.dataDirectory}\nConversations are also saved in OpenCode’s native storage. Back up both locations.`);
+$('#storage').onclick = () => {
+  notice(`Application data: ${workspace.dataDirectory}\nConversations are also saved in OpenCode’s native storage. Back up both locations.\nDiagnostic logs: ${workspace.logsDirectory}`);
+  const button = element('button', 'Open diagnostic logs', 'quiet');
+  button.onclick = () => run(() => api.openLogs());
+  $('#notice span').append(document.createElement('br'), button);
+};
 $('#import-md').onclick = () => run(async () => {
   const imported = await api.importMarkdown();
   if (!imported) return;
@@ -1530,7 +1659,7 @@ function quoteFilePath(filename) {
   const fence = '`'.repeat(Math.max(0, ...runs.map(run => run.length)) + 1);
   return runs.length ? `${fence} ${filename} ${fence}` : `${fence}${filename}${fence}`;
 }
-async function insertFileReferences(files) {
+async function insertFileReferences(files, resolvePaths = () => api.localFilePaths(files)) {
   if (!selectedSession) throw new Error('Open a conversation before adding file paths.');
   if (resolvingFiles || sending) throw new Error('Wait for the current paths or message to finish.');
   if (!files.length) return;
@@ -1540,8 +1669,8 @@ async function insertFileReferences(files) {
   const selection = [prompt.selectionStart, prompt.selectionEnd];
   resolvingFiles = true; controls();
   try {
-    const paths = await api.localFilePaths(files);
-    if (selectedSession !== id) throw new Error('The conversation changed. Drop the files again in the intended conversation.');
+    const paths = await resolvePaths();
+    if (selectedSession !== id) throw new Error('The conversation changed. Add the files again in the intended conversation.');
     const [start, end] = prompt.value === original ? selection : [prompt.selectionStart, prompt.selectionEnd];
     const before = prompt.value.slice(0, start);
     const after = prompt.value.slice(end);
@@ -1556,6 +1685,18 @@ async function insertFileReferences(files) {
 }
 $('#add-file-paths').onclick = () => { $('#file-path-picker').value = ''; $('#file-path-picker').click(); };
 $('#file-path-picker').onchange = () => run(() => insertFileReferences([...$('#file-path-picker').files]));
+$('#prompt').addEventListener('paste', event => {
+  const images = [...(event.clipboardData?.files || [])].filter(file => file.type.startsWith('image/'));
+  if (!images.length) return;
+  event.preventDefault();
+  const id = selectedSession;
+  run(() => insertFileReferences(images, async () => {
+    if (images.length > 8 || images.some(image => image.size > 20 * 1024 * 1024)) throw new Error('Paste up to 8 images, each smaller than 20 MB.');
+    const paths = [];
+    for (const image of images) paths.push(await api.pasteImage(id, new Uint8Array(await image.arrayBuffer())));
+    return paths;
+  }));
+});
 const hasDraggedFiles = event => [...(event.dataTransfer?.types || [])].includes('Files');
 let fileDragDepth = 0;
 function clearFileDrag() { fileDragDepth = 0; $('#conversation').classList.remove('dragging-files'); }

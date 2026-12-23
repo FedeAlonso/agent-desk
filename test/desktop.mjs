@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, writeFile, realpath, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, realpath, readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -27,6 +27,7 @@ const pending = new Map();
 const errors = [];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let marker = path.join(repository, 'marker.txt');
+let clipboardScreenshot;
 const contextFolder = path.join(directory, 'agent-context');
 await mkdir(contextFolder);
 await writeFile(path.join(contextFolder, 'AGENTS.md'), '# Context agent\nRead the supporting files in this folder when asked.');
@@ -68,7 +69,8 @@ const provider = createServer(async (request, response) => {
   const hasResult = body.messages.slice(lastUserIndex + 1).some(message => message.role === 'tool');
   const contextRead = JSON.stringify(lastUser?.content).includes('Read the context note');
   const droppedRead = JSON.stringify(lastUser?.content).includes('Read the dropped note');
-  const requestedFileAction = contextRead || droppedRead || JSON.stringify(lastUser?.content).includes('Create marker.txt');
+  const screenshotRead = JSON.stringify(lastUser?.content).includes('Read the clipboard screenshot');
+  const requestedFileAction = contextRead || droppedRead || screenshotRead || JSON.stringify(lastUser?.content).includes('Create marker.txt');
   const writeTool = body.tools?.find(tool => tool.function?.name === 'write');
   const readTool = body.tools?.find(tool => tool.function?.name === 'read');
   const writePath = writeTool?.function.parameters?.properties?.path ? 'path' : 'filePath';
@@ -98,9 +100,9 @@ const provider = createServer(async (request, response) => {
       : roomQuestion.includes('Run a read-only shell check') ? 'ROOM_SHELL_EVIDENCE: the shell check completed.'
       : `## Opinion from ${discussionNick}\n${discussionNick === 'alice' ? 'I would release the UI behind a feature flag, then validate the workflow with a small group before rolling it out.' : 'From the infrastructure side, I would confirm the rollback path and monitor error rates before expanding the rollout.'}`}
     : toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_persistence', type: 'function',
-    function: { name: toggleCheck ? shell.function.name : (contextRead || droppedRead) ? 'read' : 'write', arguments: JSON.stringify(toggleCheck
+    function: { name: toggleCheck ? shell.function.name : (contextRead || droppedRead || screenshotRead) ? 'read' : 'write', arguments: JSON.stringify(toggleCheck
       ? { command: 'printf auto-toggle', ...(shell.function.parameters?.properties?.description ? { description: 'Test automatic approval' } : {}) }
-      : (contextRead || droppedRead) ? { [readPath]: droppedRead ? droppedNote : path.join(contextFolder, 'notes.txt') } : { [writePath]: marker, content: 'persisted' }) } }] }
+      : (contextRead || droppedRead || screenshotRead) ? { [readPath]: screenshotRead ? clipboardScreenshot : droppedRead ? droppedNote : path.join(contextFolder, 'notes.txt') } : { [writePath]: marker, content: 'persisted' }) } }] }
     : { role: 'assistant', content: JSON.stringify(lastUser?.content).includes('QUEUE_FOLLOWUP_') ? 'QUEUE_FOLLOWUP_DONE' : planningCheck ? 'PLAN_RESPONSE' : commandCheck ? 'COMMAND_RESPONSE' : droppedRead ? 'DROPPED_REFERENCE_READ' : JSON.stringify(lastUser?.content).includes('CONTINUE_AFTER_STOP') ? 'RESUMED_AFTER_STOP' : hasWrite ? 'Check complete: persistent session.' : 'Persistence test' };
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
   for (const [payload, reason] of [[delta, null], [{}, toolCall ? 'tool_calls' : 'stop']]) {
@@ -221,6 +223,12 @@ async function evaluate(expression) {
   const result = await command('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
   if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
   return result.result.value;
+}
+async function focusTestWindow() {
+  await command('Page.bringToFront');
+  if (process.platform === 'darwin') execFileSync('/usr/bin/osascript', ['-l','JavaScript','-e',
+    `ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier(${child.pid}).activateWithOptions(2)`]);
+  await evaluate('poll(selectedSession, selectionVersion)');
 }
 async function openAgentContext(id) {
   const point = await evaluate(`(() => {
@@ -415,7 +423,219 @@ try {
   assert(await evaluate('document.querySelector(".brand").textContent.includes("Agent Desk")'));
   await evaluate('refresh()');
   assert.equal(await evaluate('document.querySelector(".version").textContent'), `v${expectedVersion}`);
-  if (unsupportedCheck) {
+  if (process.env.OPENCODE_DESK_TEST_RESIZE_ONLY === '1') {
+    await evaluate(String.raw`
+      clearTimeout(activityTimer);clearTimeout(pollTimer);
+      selectedSession='resize-demo';busy=true;setContextCollapsed(true);setHarnessCollapsed(true);
+      const profile={id:'resize-profile',name:'Demo analyst',instructions:'Review a synthetic build report.',repositories:[],model:'localtest/test',mcp:{}};
+      workspace.profiles=[profile];workspace.sessions=[{id:selectedSession,title:'Long-running build review',profile,createdAt:new Date().toISOString(),activity:'working'}];
+      harness={models:[{key:'localtest/test',name:'Demo model',provider:'Local test provider',variants:[]}],modes:[{name:'desk',label:'Build'}],commands:[],selection:{agent:'desk',model:'localtest/test',variant:''}};
+      renderSidebar();document.querySelector('#welcome').hidden=true;document.querySelector('#conversation').hidden=false;
+      document.querySelector('#title').textContent='Long-running build review';document.querySelector('#breadcrumb').textContent='SYNTHETIC PERFORMANCE TEST';
+      controls();
+      globalThis.resizeFixture=Array.from({length:850},(_,index)=>({info:{id:'message-'+index,role:index%6===0?'user':'assistant',agent:'desk',providerID:'localtest',modelID:'test',time:{created:1700000000000+index*1000,completed:1700000000000+index*1000+800}},parts:index%6===0?[{type:'text',text:'Review the build status and explain the failures.'}]:[
+        {type:'reasoning',id:'thought-'+index,text:('Check build metadata and compare the latest result with the previous run.\n').repeat(8),time:{created:1700000000000+index*1000,completed:1700000000000+index*1000+400}},
+        ...(index%2?[{type:'tool',id:'tool-'+index,tool:'shell',state:{status:'completed',input:{command:'Inspect a synthetic build report'},output:('A sample check passed. Details: /tmp/demo/report.md and https://example.com/build/42\n').repeat(65)},time:{created:1700000000000+index*1000,completed:1700000000000+index*1000+600}}]:[]),
+        {type:'text',text:('### Build findings\n\n- **Result:** check completed successfully.\n- Review [report](https://example.com/build/42) and reports/demo.md.\n\n').repeat(4)}]}));
+    `);
+    await command('Performance.enable');
+    const measure=async expression=>{
+      const before=(await command('Performance.getMetrics')).metrics;
+      const wall=await evaluate(`(()=>{const start=performance.now();${expression};document.body.getBoundingClientRect();return performance.now()-start})()`);
+      const after=(await command('Performance.getMetrics')).metrics;
+      return {wallMs:wall,...Object.fromEntries(['LayoutDuration','RecalcStyleDuration','ScriptDuration','TaskDuration','Nodes'].map(name=>[name,after.find(m=>m.name===name).value-(before.find(m=>m.name===name)?.value||0)]))};
+    };
+    const initialRender=await measure('renderMessages(resizeFixture)');
+    await sleep(250);
+    const streaming=[];
+    for(let i=0;i<3;i++) streaming.push(await measure(`resizeFixture.at(-1).parts.at(-1).text+=' Live update.';renderMessages(resizeFixture)`));
+    assert(await evaluate(`(()=>{
+      globalThis.cachedEntry=document.querySelector('[data-scroll-id="message-1"]');
+      globalThis.cachedHeading=cachedEntry.parentElement.querySelector('.message-label');
+      const tool=cachedEntry.querySelector('.tool'), thought=cachedEntry.querySelector('.thought');
+      if(tool.querySelector('pre') || thought.querySelector('.thought-text')) return false;
+      tool.open=true;thought.open=true;return true;
+    })()`),'closed activities defer their bodies');
+    await sleep(50);
+    assert(await evaluate(`(()=>{
+      if(!cachedEntry.querySelector('.tool pre') || !cachedEntry.querySelector('.thought-text')) return false;
+      const text=cachedEntry.querySelector('.message-text h3').firstChild;
+      const range=document.createRange();range.selectNodeContents(text);
+      getSelection().removeAllRanges();getSelection().addRange(range);
+      const selected=getSelection().toString();
+      const scroller=document.querySelector('#messages');scroller.scrollTop=scroller.scrollHeight/2;
+      const view=captureSessionView();
+      resizeFixture.at(-1).parts.at(-1).text+=' Retain existing content.';renderMessages(resizeFixture);
+      const after=captureSessionView();
+      return cachedEntry===document.querySelector('[data-scroll-id="message-1"]') &&
+        cachedHeading===cachedEntry.parentElement.querySelector('.message-label') &&
+        getSelection().toString()===selected && cachedEntry.querySelector('.tool').open &&
+        after.anchor===view.anchor && Math.abs(after.offset-view.offset)<2;
+    })()`),'streaming retains nodes, selection, expanded bodies and scroll anchor');
+    assert(await evaluate(`(()=>{
+      const scroller=document.querySelector('#messages'), entries=[...scroller.querySelectorAll('.message-entry')];
+      for(const fraction of [0,.25,.5,.75,1]){
+        scroller.scrollTop=(scroller.scrollHeight-scroller.clientHeight)*fraction;
+        const top=scroller.getBoundingClientRect().top+40;
+        if(firstVisibleMessage(entries,top)!==entries.find(node=>node.getBoundingClientRect().bottom>top))return false;
+      }
+      resizeFixture.at(-1).parts.at(-1).text+=' Follow the latest.';renderMessages(resizeFixture);
+      return captureSessionView().atBottom;
+    })()`),'date lookup matches visible entries and streaming follows the bottom');
+    const metricsBefore=(await command('Performance.getMetrics')).metrics;
+    await evaluate('globalThis.resizeGaps=[];globalThis.resizePrevious=performance.now();globalThis.resizeFrames=0;globalThis.resizeWatch=()=>{const now=performance.now();resizeGaps.push(now-resizePrevious);resizePrevious=now;if(++resizeFrames<180)requestAnimationFrame(resizeWatch)};requestAnimationFrame(resizeWatch)');
+    for(let i=0;i<12;i++){
+      await command('Emulation.setDeviceMetricsOverride',{width:i%2?1460:1100,height:i%2?1000:720,deviceScaleFactor:1,mobile:false});
+      await evaluate(`resizeFixture.at(-1).parts.at(-1).text+=' Updating.';renderMessages(resizeFixture)`);
+      await sleep(16);
+    }
+    await sleep(200);
+    const metricsAfter=(await command('Performance.getMetrics')).metrics;
+    const resizeMetrics=Object.fromEntries(['LayoutDuration','RecalcStyleDuration','ScriptDuration','TaskDuration'].map(name=>[name,metricsAfter.find(m=>m.name===name).value-metricsBefore.find(m=>m.name===name).value]));
+    const gaps=await evaluate('resizeGaps');
+    await screenshot('resize-large-history');
+    assert.equal(await evaluate('document.querySelectorAll("#messages .message-entry").length'),850);
+    assert(await evaluate('document.body.getBoundingClientRect().width===innerWidth && document.body.getBoundingClientRect().height===innerHeight'));
+    assert(await evaluate(`(()=>{
+      const trimmed=resizeFixture.slice(0,8).reverse();renderMessages(trimmed);
+      const ids=[...document.querySelectorAll('#messages .message-entry')].map(node=>node.dataset.scrollId);
+      if(JSON.stringify(ids)!==JSON.stringify(trimmed.map(message=>message.info.id)))return false;
+      const old=document.querySelector('#messages .message-entry');
+      selectedSession='different-resize-session';renderMessages(trimmed);
+      return old!==document.querySelector('#messages .message-entry');
+    })()`),'reordering removes obsolete entries and sessions never share cached nodes');
+    console.log(JSON.stringify({initialRender,streaming,resizeMetrics,maxFrameGapMs:Math.max(...gaps),frames:gaps.length,screenshots:directory}));
+    assert.deepEqual(errors,[]);
+  } else if (process.env.OPENCODE_DESK_TEST_COMPOSER_ONLY === '1') {
+    const profile = await evaluate(`window.desk.saveProfile({name:'Release analyst',instructions:'Review the release plan.',repositories:[],model:'localtest/test',mcp:'{}'})`);
+    const session = await evaluate(`window.desk.createSession(${JSON.stringify(profile.id)},[],'Release planning')`);
+    await evaluate('refresh()');
+    await evaluate(`selectSession(${JSON.stringify(session.id)})`);
+    await waitUntil('!busy && !sending && !harnessLoading', 'composer ready');
+    await evaluate(`setHarnessCollapsed(true);document.documentElement.dataset.theme='light';localStorage.setItem('theme','light');renderThemeToggle();document.querySelector('#prompt').value='Review the release plan at https://example.com/release and summarize the remaining checks.';renderPromptLinks()`);
+    await sleep(200);
+    const height = () => evaluate('document.querySelector("#prompt").getBoundingClientRect().height');
+    const original = await height();
+    const separator = await evaluate('(()=>{const r=document.querySelector("#composer-resizer").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()');
+    const input = (type, y, buttons) => command('Input.dispatchMouseEvent', {type,x:separator.x,y,button:'left',buttons});
+    await input('mousePressed',separator.y,1);
+    await input('mouseMoved',separator.y-110,1);
+    await input('mouseReleased',separator.y-110,0);
+    assert(await height() > original+70, 'dragging up must enlarge writing area');
+    assert.equal(await evaluate('document.body.classList.contains("resizing-composer")'),false);
+    assert(await evaluate('document.querySelector("#composer-resizer").getBoundingClientRect().bottom <= document.querySelector("#toggle-harness").getBoundingClientRect().top'),'line must be above the floating label');
+    assert.equal(await evaluate('document.querySelector("#prompt").value.includes("https://example.com/release")'),true);
+    await command('Input.dispatchMouseEvent',{type:'mouseMoved',x:600,y:300});
+    await evaluate('document.querySelector("#prompt").focus();document.querySelector("#prompt").dispatchEvent(new Event("input",{bubbles:true}))');
+    await screenshot('composer-resize-light');
+    await evaluate('document.querySelector("#composer-resizer").focus()');
+    const enlarged=await height();
+    await command('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowDown',code:'ArrowDown'});
+    assert.equal(await height(),enlarged-24);
+    await evaluate('document.querySelector("#toggle-harness").click()');
+    assert.equal(await evaluate('document.querySelector("#harness-controls").hidden'),false);
+    await evaluate('document.querySelector("#toggle-harness").click()');
+
+    const pasteImage = async () => evaluate(`(async()=>{
+      const canvas=document.createElement('canvas');canvas.width=460;canvas.height=140;
+      const ctx=canvas.getContext('2d');ctx.fillStyle='#e2f0e9';ctx.fillRect(0,0,460,140);ctx.fillStyle='#24694c';ctx.font='24px sans-serif';ctx.fillText('Nightly build summary',24,52);ctx.font='18px sans-serif';ctx.fillText('128 checks passed',24,92);
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      const transfer=new DataTransfer();transfer.items.add(new File([blob],'Screenshot.png',{type:'image/png'}));
+      const event=new ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true});
+      document.querySelector('#prompt').dispatchEvent(event);return event.defaultPrevented;
+    })()`);
+    await assert.rejects(evaluate(`window.desk.pasteImage(${JSON.stringify(session.id)},new Uint8Array([1,2,3]))`),/invalid/);
+    await assert.rejects(evaluate(`window.desk.pasteImage(${JSON.stringify(session.id)},new Uint8Array(20*1024*1024+1))`),/20 MB/);
+    await assert.rejects(evaluate(`window.desk.pasteImage('missing-session',new Uint8Array([1]))`));
+    await evaluate(`document.querySelector('#prompt').value='Read the clipboard screenshot:  and explain the result.';document.querySelector('#prompt').setSelectionRange(31,31)`);
+    assert.equal(await pasteImage(),true);
+    await waitUntil('!resolvingFiles && document.querySelector("#prompt").value.includes("screenshot-")','clipboard image inserted');
+    const pastedText=await evaluate('document.querySelector("#prompt").value');
+    assert(pastedText.startsWith('Read the clipboard screenshot: '));
+    assert(pastedText.endsWith(' and explain the result.'));
+    clipboardScreenshot=pastedText.match(/`([^`]+screenshot-[^`]+\.png)`/)[1];
+    assert(clipboardScreenshot.startsWith(path.join(initial.dataDirectory,'screenshots')));
+    const screenshotBytes=await readFile(clipboardScreenshot);
+    assert.deepEqual([...screenshotBytes.subarray(0,8)],[137,80,78,71,13,10,26,10]);
+    if(process.platform!=='win32') assert.equal((await stat(clipboardScreenshot)).mode & 0o777,0o600);
+    await screenshot('clipboard-screenshot-paste');
+    await evaluate(`window.desk.setAutoApprove(${JSON.stringify(session.id)},true)`);
+    await evaluate('document.querySelector("#composer").requestSubmit()');
+    await waitUntil('!busy && !sending && document.querySelector("#messages").textContent.includes("Check complete")','agent reads pasted image');
+    const imageState=await evaluate(`window.desk.sessionState(${JSON.stringify(session.id)})`);
+    assert(imageState.messages.flatMap(message=>message.parts).some(part=>part.type==='tool' && part.tool==='read' && part.state.status==='completed' && JSON.stringify(part.state.input).includes(clipboardScreenshot)),'native agent must read the stored PNG');
+    assert.equal(await evaluate(`(()=>{const data=new DataTransfer();data.setData('text/plain','normal paste');const event=new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true});document.querySelector('#prompt').dispatchEvent(event);return event.defaultPrevented})()`),false,'normal text paste remains native');
+    const saved=await height();
+    await shutdown();await boot();await evaluate('refresh()');await evaluate(`selectSession(${JSON.stringify(session.id)})`);
+    await waitUntil('document.querySelector("#prompt").getBoundingClientRect().height > 80','remembered composer height');
+    assert.equal(await height(),saved);
+    assert.deepEqual(await readFile(clipboardScreenshot),screenshotBytes);
+    assert(await evaluate(`document.querySelector('#messages').textContent.includes(${JSON.stringify(clipboardScreenshot)})`),'pasted screenshot reference survives restart');
+    await evaluate('document.querySelector("#composer-resizer").focus()');
+    await command('Input.dispatchKeyEvent',{type:'keyDown',key:'End',code:'End'});
+    assert(await evaluate('document.querySelector("#messages").getBoundingClientRect().height >= 99'),'conversation remains visible at maximum height');
+    await command('Emulation.setDeviceMetricsOverride',{width:1000,height:650,deviceScaleFactor:1,mobile:false});
+    await sleep(250);
+    assert(await evaluate('document.querySelector("#composer").getBoundingClientRect().bottom <= innerHeight'),'composer fits smaller window');
+    await command('Input.dispatchKeyEvent',{type:'keyDown',key:'Home',code:'Home'});
+    assert.equal(await height(),65);
+    await command('Emulation.clearDeviceMetricsOverride');
+    await evaluate(`document.documentElement.dataset.theme='dark';renderThemeToggle();document.querySelector('#prompt').value='Compare the rollout options and highlight any risks.';renderPromptLinks();document.querySelector('#composer-resizer').focus()`);
+    await command('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowUp',code:'ArrowUp'});
+    await evaluate('document.querySelector("#prompt").focus();document.querySelector("#prompt").dispatchEvent(new Event("input",{bubbles:true}))');
+    await screenshot('composer-resize-dark');
+    assert.deepEqual(errors,[]);
+    console.log(`PASS: Drag/keyboard resize, label placement, persisted height, small-window bounds, clipboard image validation, PNG persistence, native agent image read and normal text paste. Screenshots: ${directory}`);
+  } else if (process.env.OPENCODE_DESK_TEST_DIAGNOSTICS_ONLY === '1') {
+    assert(initial.logsDirectory.startsWith(directory));
+    const logFile=path.join(initial.logsDirectory,'agent-desk.jsonl');
+    const markerFile=path.join(initial.logsDirectory,'last-run.json');
+    const records=async()=> (await readFile(logFile,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+    const waitForLog=async event=>{
+      for(let attempt=0;attempt<160;attempt++) {
+        if((await records()).some(entry=>entry.event===event)) return;
+        await sleep(250);
+      }
+      throw new Error(`Missing diagnostic event: ${event}`);
+    };
+    await waitForLog('window-loaded');
+    const profile=await evaluate(`window.desk.saveProfile({name:'Demo analyst',instructions:'PRIVATE_LOG_TEST_INSTRUCTIONS',repositories:[],model:'localtest/test',mcp:'{}'})`);
+    const session=await evaluate(`window.desk.createSession(${JSON.stringify(profile.id)},[],'Demo diagnostics')`);
+    await evaluate('refresh()');await evaluate(`selectSession(${JSON.stringify(session.id)})`);
+    await evaluate('document.querySelector("#prompt").value="PRIVATE_LOG_TEST_PROMPT";document.querySelector("#composer").requestSubmit()');
+    await waitUntil('!busy && !sending && document.querySelector("#messages").textContent.includes("Check complete")','diagnostic test response');
+    await evaluate('document.querySelector("#storage").click()');
+    assert(await evaluate('document.querySelector("#notice").textContent.includes("Open diagnostic logs")'));
+    await screenshot('diagnostic-logs-location');
+    await waitForLog('heartbeat');
+    const nativePID=(await records()).find(entry=>entry.event==='runtime-spawned').childPID;
+    assert(nativePID && nativePID!==child.pid && nativePID!==process.pid);
+    process.kill(nativePID,'SIGKILL');
+    await waitForLog('runtime-exited');
+    assert((await records()).some(entry=>entry.event==='runtime-exited' && entry.signal==='SIGKILL' && entry.expected===false));
+    socket.send(JSON.stringify({id:++sequence,method:'Page.crash'}));
+    await waitForLog('renderer-gone');
+    const stopped=new Promise(resolve=>child.once('exit',resolve));
+    child.kill('SIGTERM');await stopped;socket?.close();
+    assert((await records()).some(entry=>entry.event==='quit-requested'),'SIGTERM initiates a logged shutdown');
+    assert.equal(JSON.parse(await readFile(markerFile,'utf8')).clean,true);
+    await boot();await evaluate('refresh()');
+    await crash();
+    assert.equal(JSON.parse(await readFile(markerFile,'utf8')).clean,false);
+    await boot();await evaluate('refresh()');
+    await waitForLog('previous-run-interrupted');
+    await shutdown();
+    assert.equal(JSON.parse(await readFile(markerFile,'utf8')).clean,true);
+    const logText=await readFile(logFile,'utf8');
+    assert(!logText.includes('PRIVATE_LOG_TEST_'));
+    assert(!logText.includes('local-test'));
+    assert(!logText.includes(repository));
+    for(const event of ['app-start','app-ready','window-loaded','heartbeat','runtime-starting','runtime-spawned','runtime-ready','runtime-exited','renderer-gone','previous-run-interrupted','window-close-requested','window-closed','quit-requested','app-quit','process-exit']) {
+      assert((await records()).some(entry=>entry.event===event),event);
+    }
+    assert.deepEqual(errors,[]);
+    console.log(`PASS: Diagnostic lifecycle, heartbeat, renderer crash, unexpected OpenCode exit, SIGTERM, SIGKILL recovery, clean shutdown and privacy. Screenshots: ${directory}`);
+  } else if (unsupportedCheck) {
     await evaluate('refresh()');
     await evaluate('selectSession("existing-session")');
     const started = Date.now();
@@ -790,7 +1010,10 @@ try {
   assert.equal(await evaluate('document.querySelectorAll("#messages pre a").length'), 0);
   assert.equal(await evaluate('document.querySelector("#messages code a").textContent'), 'reports/latest.html');
   assert.equal(await evaluate('document.querySelectorAll("#messages input[type=checkbox]:disabled").length'), 2);
+  assert.equal(await evaluate('document.querySelector("#messages .thought h3")'), null);
+  await evaluate('document.querySelector("#messages .thought").open = true');
   assert.equal(await evaluate('document.querySelector("#messages .thought h3").textContent'), 'Investigation');
+  await evaluate('document.querySelector("#messages .thought").open = false');
   await evaluate('document.querySelector("#messages").scrollTop = 0; document.querySelector("#toggle-harness").click()');
   await screenshot('markdown-light');
   await command('Emulation.setDeviceMetricsOverride', { width:2400, height:1100, deviceScaleFactor:1, mobile:false });
@@ -969,6 +1192,8 @@ try {
   assert.deepEqual(withContext.sessions[0].profile.repositories, []);
   assert.deepEqual(withContext.sessions[0].extraContext, []);
   await evaluate('document.querySelector("#prompt").value = "Read the context note"; document.querySelector("#composer").requestSubmit()');
+  await waitUntil('!busy && !sending && document.querySelectorAll("#messages .tool").length > 0', 'context file read completed');
+  await evaluate('document.querySelectorAll("#messages .tool").forEach(tool => { tool.open = true; })');
   await waitUntil('document.querySelector("#messages").textContent.includes("CONTEXT_NOTE_AVAILABLE")', 'supporting context file read');
   assert.equal((await evaluate('window.desk.workspace()')).sessions[0].title, withContext.sessions[0].title);
   await screenshot('context-folder');
@@ -1257,6 +1482,7 @@ try {
   assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === automatic.id).unread, true);
   assert.equal(await evaluate(`${unreadDot}.hidden`), false);
   await evaluate(`selectSession(${JSON.stringify(automatic.id)})`);
+  await focusTestWindow();
   await waitUntil(`!workspace.sessions.find(s => s.id === ${JSON.stringify(automatic.id)}).unread`, 'opening a completed conversation clears unread');
   assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === automatic.id).unread, false);
   const readFork = await evaluate(`window.desk.harnessAction(${JSON.stringify(automatic.id)}, 'fork', 'Read completion fork')`);
@@ -1273,6 +1499,7 @@ try {
   await evaluate('document.querySelector("#session-auto-approve").checked = true; document.querySelector("#session-auto-approve").dispatchEvent(new Event("change"))');
   await waitUntil(`document.querySelector('.session-row[data-session-id="${manual.id}"] .session-state').dataset.state === 'done' && !document.querySelector('#session-auto-approve').disabled`, 'enabling auto approvals resolves pending request');
   assert(!await evaluate('document.querySelector("#requests").textContent.includes("Approval required")'));
+  await focusTestWindow();
   await waitUntil(`!workspace.sessions.find(s => s.id === ${JSON.stringify(manual.id)}).unread`, 'completion in the visible session is already read');
   assert.equal((await evaluate('window.desk.workspace()')).sessions.find(s => s.id === manual.id).unread, false);
   const savedModes = JSON.parse(await readFile(path.join(initial.dataDirectory, 'workspace.json'), 'utf8'));
@@ -1387,6 +1614,7 @@ try {
   }
 } catch (error) {
   try {
+    if (child?.exitCode !== null || child?.signalCode) throw error;
     console.log('Desktop failure:', await evaluate('JSON.stringify({dialogs:[...document.querySelectorAll("dialog")].map(d=>({id:d.id,open:d.open})),roomError:document.querySelector("#room-create-error").textContent,roomSyncError:document.querySelector("#room-sync-error").textContent,room:typeof activeRoom!=="undefined"?activeRoom:null,sessionError:document.querySelector("#session-error").textContent,formError:document.querySelector("#form-error").textContent,notice:document.querySelector("#notice").textContent,title:document.querySelector("#title").textContent,sending,harnessLoading})'));
     await screenshot('failure');
     console.log(`Failure screenshot: ${directory}/failure.png`);
